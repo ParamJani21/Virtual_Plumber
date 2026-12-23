@@ -12,6 +12,7 @@
 ## Scanned code is untrusted
 
 - Tools run without a shell, with a minimal environment that holds none of the app's secrets.
+- Scanners run isolated (`modules/sandbox.py`): read-only checkout, no access to `.env`, the database, home folders or other scans, and no network for OpenGrep and TruffleHog.
 - Nothing from the repository is executed: git hooks, filters, submodules and symlinks are off, and no packages are installed. `SNYK_ALLOW_BUILD=true` lifts this for Snyk.
 - Scanner settings and ignore markers inside a repository are disregarded, so a pull request cannot hide its own findings.
 - Pull requests are scanned at the exact commit GitHub announced, including those from forks.
@@ -22,12 +23,15 @@
 - GitHub credentials are encrypted in the database. The key is in `.env`, which is readable only by its owner.
 - Secrets are write-only in the settings API. Found secrets are never stored or logged, only their location.
 - TruffleHog does not test found secrets against the services they belong to unless `TRUFFLEHOG_VERIFY=true`.
+- With `LAN_HOST` set, Caddy serves HTTPS to the network and the app itself stays on 127.0.0.1. Certificates are created locally or supplied by you.
 - The app opens no tunnel and needs no public address. Pull requests are found with outgoing requests to GitHub.
 - A strict Content Security Policy forbids inline and third-party scripts. The frontend never builds HTML from strings.
 
 ## Known limits
 
-- Scanners run as the same system user as the app. A vulnerability in a scanner itself could expose the app's files. Use a dedicated machine, VM or container.
+- With partial isolation (Landlock), a compromised scanner could still reach local services such as a Docker socket the app's user may use. Install bubblewrap, or give the app its own user. Without either, scanners can read the app's files. `SCANNER_SANDBOX=required` refuses to scan then.
+- Trivy and Snyk need the network and share a cache folder between scans. git runs outside the isolation, with hooks, filters and submodules off.
+- Backups contain all credentials together with their key.
 - OpenGrep skips some folders by default, such as tests and vendored packages.
 - A pull request passes if it adds nothing new. Someone who can push branches could open it against a branch that already contains a problem and then switch the target. It is scanned again, but keeps the old status until the next check (2 minutes by default).
 - Access is managed here and does not follow permissions on GitHub: remove people in both places.

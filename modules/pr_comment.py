@@ -14,17 +14,26 @@ logger = logging.getLogger(__name__)
 SEVERITIES = ('CRITICAL', 'HIGH', 'MEDIUM', 'LOW')
 
 
-def post_pr_comment(owner, name, pr_number, body):
-    try:
-        response = repo_request('POST', owner, name, f'/issues/{int(pr_number)}/comments',
-                                json={'body': body})
-    except GitHubError as e:
-        logger.error('Could not comment on %s/%s#%s: %s', owner, name, pr_number, e)
-        return False
-    if response.status_code != 201:
-        logger.error('GitHub rejected comment on %s/%s#%s: %s', owner, name, pr_number, response.status_code)
-        return False
-    return True
+def publish_pr_comment(owner, name, pr_number, body, comment_id=None):
+    """Update our earlier comment, or add one. Returns its id, or None."""
+    attempts = [('POST', f'/issues/{int(pr_number)}/comments', 201)]
+    if comment_id:  # someone may have deleted it on GitHub
+        attempts.insert(0, ('PATCH', f'/issues/comments/{int(comment_id)}', 200))
+    status = None
+    for method, path, expected in attempts:
+        try:
+            response = repo_request(method, owner, name, path, json={'body': body})
+        except GitHubError as e:
+            logger.error('Could not comment on %s/%s#%s: %s', owner, name, pr_number, e)
+            return None
+        status = response.status_code
+        if status == expected:
+            new_id = response.json().get('id')
+            return new_id if type(new_id) is int else comment_id
+        if status != 404:
+            break
+    logger.error('GitHub rejected the comment on %s/%s#%s: %s', owner, name, pr_number, status)
+    return None
 
 
 def build_summary_comment(counts, tool_status, scan_id, sha, blocked=False, existing=0, compared=False):

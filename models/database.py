@@ -271,6 +271,7 @@ class ScanHistory(db.Model):
     pr_number = db.Column(db.Integer, nullable=True, index=True)  # PR number (e.g., 42)
     pr_title = db.Column(db.String(500), nullable=True)  # PR title
     pr_head_ref = db.Column(db.String(255), nullable=True)  # PR branch ref (e.g., refs/pull/42/head)
+    pr_comment_id = db.Column(db.BigInteger, nullable=True)  # Comment on GitHub that shows the result
     pr_base_ref = db.Column(db.String(255), nullable=True)  # Branch the PR targets
     
     commit_sha = db.Column(db.String(64))

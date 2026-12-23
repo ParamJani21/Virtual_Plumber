@@ -49,6 +49,10 @@ API calls need a session cookie and, for changes, the `X-CSRF-Token` header (see
 │   ├── decorators.py           # Default-deny access control, CSRF, require_role
 │   └── utils.py                # Sessions, audit log
 ├── modules/
+│   ├── sandbox.py, landlock_exec.py   # Scanner isolation
+│   ├── scheduler.py            # Scheduled scans, daily backups
+│   ├── backup.py, instance.py  # Backups, one process per data directory
+│   ├── https.py                # HTTPS for the local network (Caddy)
 │   ├── access.py               # Which repositories a user may see
 │   ├── pr_watcher.py           # Finds pull requests by asking GitHub (outgoing only)
 │   ├── control_apis.py         # Scan queue and workflow
@@ -113,7 +117,7 @@ The merge base is scanned too, and `findings.mark_new()` sets `new` on what the 
 | `error` | Scan failed, or a scanner did not run |
 | `success` | Everything ran, nothing new that is critical or high |
 
-Accepted false positives do not count. The PR comment lists counts only, never files or messages.
+Accepted false positives do not count. One comment per pull request is updated. It lists counts only, never files or messages.
 
 ---
 
@@ -138,7 +142,7 @@ Permissions: contents read, commit statuses write, pull requests write.
 
 ## Running Tools
 
-The app runs on Linux or inside WSL. Use `scanners.run_tool()` for every external command: argument list, no shell, minimal environment, timeout.
+The app runs on Linux or inside WSL. Use `scanners.run_scanner()` for every tool that reads repository content (isolated), and `scanners.run_tool()` for other commands: argument list, no shell, minimal environment, timeout.
 
 ---
 
@@ -201,7 +205,8 @@ See `.env.example`. `COMPANY_NAME` sets the branding.
 | `/api/fp/requests/<id>/approve`, `/reject` | POST | Operator, admin |
 | `/api/fp/requests/<id>/revert` | POST | Admin |
 | `/api/activity`, `/api/activity/users` | GET | Admin |
-| `/api/settings`, `/github`, `/pr-scan` | GET, POST | Admin |
+| `/api/backup` | POST | Admin |
+| `/api/settings`, `/github`, `/pr-scan`, `/schedule` | GET, POST | Admin |
 | `/github/webhook` | POST | HMAC signature, optional |
 
 ---

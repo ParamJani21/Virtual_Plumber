@@ -5,12 +5,12 @@ import logging
 from flask import current_app
 
 from auth.utils import log_audit_event
-from models.database import ScanHistory, User
+from models.database import ScanHistory, User, db
 from modules.control_apis import ACTIVE_STATES, ScanRejected, queue_scan
 from modules.findings import SEVERITIES, count_by_severity
 from modules.fp_manager import apply_suppressions
 from modules.github_status import set_commit_status
-from modules.pr_comment import build_summary_comment, post_pr_comment
+from modules.pr_comment import build_summary_comment, publish_pr_comment
 from modules.repos import GitHubError, repo_request
 from modules.scanners import snyk_token
 from modules.settings import get_pr_policy
@@ -111,6 +111,11 @@ def report_pr_result(scan_id, pr, result, error):
                         resource_id=f'{owner}/{name}#{number}',
                         status='success' if blocked else 'failure',
                         new_value={'scan_id': scan_id, 'counts': counts})
-    post_pr_comment(owner, name, number,
-                    build_summary_comment(counts, result['tools'], scan_id, pr['sha'], blocked,
-                                          existing=existing, compared=bool(result.get('baseline'))))
+    comment = build_summary_comment(counts, result['tools'], scan_id, pr['sha'], blocked,
+                                    existing=existing, compared=bool(result.get('baseline')))
+    # One comment per pull request, updated with every new result.
+    previous = db.session.query(ScanHistory.pr_comment_id).filter(
+        ScanHistory.repo_owner == owner, ScanHistory.repo_name == name, ScanHistory.pr_number == number,
+        ScanHistory.pr_comment_id.isnot(None)).order_by(ScanHistory.id.desc()).first()
+    scan.pr_comment_id = publish_pr_comment(owner, name, number, comment, previous[0] if previous else None)
+    db.session.commit()

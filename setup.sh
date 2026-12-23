@@ -9,7 +9,7 @@ set -eu
 cd "$(dirname "$0")"
 umask 077
 
-OPENGREP=2.2.0 TRIVY=0.77.0 TRUFFLEHOG=3.101.0 SNYK=1.1310.0
+OPENGREP=2.2.0 TRIVY=0.77.0 TRUFFLEHOG=3.101.0 SNYK=1.1310.0 CADDY=2.11.9
 ROOT=$PWD
 BIN=$ROOT/.tools/bin
 RULES=rules/opengrep-rules
@@ -82,6 +82,19 @@ else
     basics_ready || die 'Some basics are still missing: git, curl, tar, gzip or sha256sum.'
 fi
 
+# Isolates the scanners. Optional: Linux's own Landlock is used without it.
+if ! has bwrap && { [ "$(id -u)" = 0 ] || sudo -n true 2>/dev/null; }; then
+    if has apt-get; then as_root apt-get install -y -qq bubblewrap
+    elif has dnf; then as_root dnf install -y -q bubblewrap
+    elif has yum; then as_root yum install -y -q bubblewrap
+    elif has zypper; then as_root zypper --non-interactive --quiet install bubblewrap
+    elif has pacman; then as_root pacman -S --needed --noconfirm bubblewrap
+    elif has apk; then as_root apk add --quiet bubblewrap
+    elif has xbps-install; then as_root xbps-install -Sy bubblewrap
+    fi || true
+fi
+has bwrap || say '    Tip: install the package "bubblewrap" for the strongest scanner isolation'
+
 # --------------------------------------------------------------- Application
 
 say '==> Python packages'
@@ -127,12 +140,14 @@ if [ "$CPU" = x64 ]; then
     TV_FILE=Linux-64bit TV_SUM=c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6
     TH_FILE=linux_amd64 TH_SUM=6e23e5a51c4be627243c31300c3b00f0aa8582d8de691c6be1d0a0b4e4108b67
     SN_FILE=snyk-linux SN_SUM=a7ce3733bf7f46264ba1981dc7985fb50d6cda5dfd37d35ed774f7924af4854d
+    CD_FILE=linux_amd64 CD_SUM=5b8cb7faf8726a2028ad96a66e54e6e81e8f361bc6175e5d22bbd997cc5177fb
     [ $LIBC = glibc ] || { SN_FILE=snyk-alpine; SN_SUM=847e01d6f1cfc20ebaa73d8cd6553714850309b9c3a9a45f560eb0ce54a1aab8; }
 else
     OG_FILE=opengrep_linux_aarch64 OG_SUM=135a399a546e555f386dec49fd66ccd4a569245d0e304b0109974c98d97470ca
     TV_FILE=Linux-ARM64 TV_SUM=fd74c0251b136a68532f1cdbe38c3a52c2da1b4f11b0b81f643babfbc36ca595
     TH_FILE=linux_arm64 TH_SUM=24238c8ce1fd697755db00a229378c629e1f99bef43649e26632e845c3dcf0ea
     SN_FILE=snyk-linux-arm64 SN_SUM=fd7f15ac4bd466e76378d0fdea4e10f05e70446c7f7781cec4abd2602108b09f
+    CD_FILE=linux_arm64 CD_SUM=5e377cff994fc9362a6fcf695c53f226cfca3a3ef85bd3a3687cf252d6310165
     [ $LIBC = glibc ] || { SN_FILE=snyk-alpine-arm64; SN_SUM=a07eef1ef180d6114c63bc7a1779ebb606397086d11653801629e590113c1472; }
 fi
 # Downloaded at the same time; each one is checked again below.
@@ -150,6 +165,14 @@ for tool in opengrep trivy trufflehog snyk; do
         FAILED="$FAILED $tool"
     fi
 done
+
+# HTTPS for other computers, only when LAN_HOST is set in .env
+if grep -Eq '^LAN_HOST=.+' .env; then
+    if install_tool caddy $CADDY $CD_SUM "$GITHUB/caddyserver/caddy/releases/download/v$CADDY/caddy_${CADDY}_$CD_FILE.tar.gz"
+    then say '    HTTPS server: ready'
+    else FAILED="$FAILED caddy"
+    fi
+fi
 
 say '==> OpenGrep rules'
 if [ -z "$(find $RULES -name '*.yaml' 2>/dev/null | head -n 1)" ]; then

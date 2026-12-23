@@ -7,6 +7,11 @@ logs/
 tmp/
 .scanner-home/
 .tools/
+.https/
+.lock
+backups/
+*.before-restore
+*.restoring
 rules/opengrep-rules.new/
 rules/opengrep-rules/
 

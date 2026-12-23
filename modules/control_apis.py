@@ -106,6 +106,17 @@ def queue_scan(app, user_id, repo, branch, scan_types, pr=None):
     return scan_id
 
 
+def queue_repositories(app, user_id, repos, scan_types):
+    """Queue the default branch of each repository. Returns (scan ids, skipped)."""
+    queued, skipped = [], 0
+    for repo in repos:
+        try:
+            queued.append(queue_scan(app, user_id, repo, repo['branch'], scan_types))
+        except ScanRejected:
+            skipped += 1
+    return queued, skipped
+
+
 def _run_job(app, scan_id, pr):
     with app.app_context():
         result, error = None, None
@@ -273,14 +284,21 @@ def recover_after_restart():
 
 
 def delete_scan(scan_id):
-    """Remove a finished scan's results and history row."""
+    """Remove a finished scan's results and history row.
+
+    Of a pull request scan, the commit is remembered (status "deleted").
+    Otherwise it would look unscanned and be scanned again.
+    """
     directory = scan_directory(scan_id)
     scan = ScanHistory.query.filter_by(scan_id=scan_id).first()
     if scan is not None and scan.scan_status in ACTIVE_STATES:
         return False
-    found = scan is not None
-    if scan is not None:
-        db.session.delete(scan)
+    found = scan is not None and scan.scan_status != 'deleted'
+    if found:
+        if scan.is_pr_scan:
+            scan.scan_status, scan.pr_title, scan.summary = 'deleted', None, None
+        else:
+            db.session.delete(scan)
         db.session.commit()
     if os.path.isdir(directory) and not os.path.islink(directory):
         shutil.rmtree(directory)

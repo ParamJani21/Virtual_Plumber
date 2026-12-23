@@ -116,7 +116,7 @@ def get_scan_history(user=None):
         for stale in set(_cache) - seen:
             del _cache[stale]
 
-    for row in ScanHistory.query.filter(ScanHistory.scan_status != 'completed'):
+    for row in ScanHistory.query.filter(ScanHistory.scan_status.notin_(('completed', 'deleted'))):
         if row.scan_id in seen or not visible(_repository(row.repo_owner, row.repo_name)):
             continue
         details = row.to_dict()

@@ -9,7 +9,7 @@ from modules.env_config import env_config
 READ_ALL = ['/api/me', '/api/overview', '/api/repos', '/api/history', '/api/fp/requests', '/api/fp/pending-count', '/dashboard']
 ADMIN_ONLY = [
     ('GET', '/api/settings'), ('POST', '/api/settings/github'), ('POST', '/api/settings/pr-scan'),
-    ('GET', '/api/activity'), ('GET', '/api/activity/users'),
+    ('POST', '/api/settings/schedule'), ('POST', '/api/backup'), ('GET', '/api/activity'), ('GET', '/api/activity/users'),
     ('POST', '/api/history/delete'), ('POST', '/api/fp/requests/1/revert'),
 ]
 NOT_VIEWER = [

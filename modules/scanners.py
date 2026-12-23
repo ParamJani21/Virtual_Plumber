@@ -8,6 +8,7 @@ A scanned repository may be hostile (a pull request can come from anyone), so:
     package installs or build tools
   * settings committed to the repository cannot reconfigure a scanner or hide
     findings from it
+  * scanners run in isolation from the app's files (see sandbox.py)
   * a scanner that is missing, fails or returns garbage is reported as such,
     never as "no findings"
 """
@@ -23,7 +24,7 @@ import subprocess
 import tempfile
 import threading
 
-from modules import paths
+from modules import paths, sandbox
 from modules.env_config import env_config
 
 logger = logging.getLogger(__name__)
@@ -98,9 +99,26 @@ def stop_all():
         _kill_group(process)
 
 
-def run_tool(argv, cwd, timeout, ok_codes=(0,), extra_env=None):
+def run_scanner(argv, workdir, timeout, read=(), keeps_data=False, network=False, cwd=None, extra_env=None, **kwargs):
+    """Run a scanner in isolation. It cannot change the checkout.
+
+    Only tools with keeps_data share a folder between scans (for a database).
+    """
+    if sandbox.required() and sandbox.level() == 'none':
+        raise ScannerError('Scanner isolation is required but does not work on this system')
+    scratch = os.path.join(workdir, 'scratch')
+    shutil.rmtree(scratch, ignore_errors=True)
+    os.mkdir(scratch, 0o700)
+    home = paths.ensure_private_dir(paths.SCANNER_HOME) if keeps_data else scratch
+    command = sandbox.wrap(argv, cwd or workdir, read=[os.path.join(workdir, CHECKOUT_DIR), *read],
+                           write=sorted({scratch, home}), network=network)
+    return run_tool(command, cwd or workdir, timeout, name=os.path.basename(argv[0]),
+                    extra_env={'HOME': home, 'TMPDIR': scratch, **(extra_env or {})}, **kwargs)
+
+
+def run_tool(argv, cwd, timeout, ok_codes=(0,), extra_env=None, name=None):
     """Run a command and return its stdout as text."""
-    name = os.path.basename(argv[0])
+    name = name or os.path.basename(argv[0])
     if _stopping.is_set():
         raise ScannerError('The application is shutting down')
     with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
@@ -264,7 +282,7 @@ def run_opengrep(workdir):
     argv = [tool, 'scan', '--json', '--quiet', '--disable-nosem', '--no-git-ignore',
             '--max-target-bytes=5000000']
     argv += [f'--config={d}' for d in rules]
-    report = _parse_json(run_tool([*argv, CHECKOUT_DIR], workdir, 1800, ok_codes=(0, 1)), 'opengrep')
+    report = _parse_json(run_scanner([*argv, CHECKOUT_DIR], workdir, 1800, read=rules, ok_codes=(0, 1)), 'opengrep')
     if not isinstance(report, dict) or not isinstance(report.get('results'), list):
         raise ScannerError('opengrep returned invalid output')
     for result in report['results']:
@@ -275,10 +293,11 @@ def run_opengrep(workdir):
 def run_trufflehog(workdir):
     argv = [_require('trufflehog'), 'filesystem', CHECKOUT_DIR, '--json', '--no-update']
     # Verification sends each secret to the service it belongs to.
-    if not env_config.get_bool('TRUFFLEHOG_VERIFY'):
+    verify = env_config.get_bool('TRUFFLEHOG_VERIFY')
+    if not verify:
         argv.append('--no-verification')
     results = []
-    for line in run_tool(argv, workdir, 1200).splitlines():
+    for line in run_scanner(argv, workdir, 1200, network=verify).splitlines():
         if not line.strip():
             continue
         item = _parse_json(line, 'trufflehog')
@@ -307,7 +326,7 @@ def run_trivy(workdir):
     if env_config.get_bool('TRIVY_OFFLINE'):
         argv.append('--offline-scan')
     with _trivy_lock:
-        report = _parse_json(run_tool(argv, workdir, 1200), 'trivy')
+        report = _parse_json(run_scanner(argv, workdir, 1200, keeps_data=True, network=True), 'trivy')
     if not isinstance(report, dict):
         raise ScannerError('trivy returned invalid output')
     results = []
@@ -349,8 +368,8 @@ def run_snyk(workdir):
 
     def snyk(*args):
         # 0: clean, 1: issues found, 3: nothing Snyk supports in this project
-        output = run_tool([tool, *args, '--json'], repo_dir, 1200, ok_codes=(0, 1, 3),
-                          extra_env={'SNYK_TOKEN': token})
+        output = run_scanner([tool, *args, '--json'], workdir, 1200, cwd=repo_dir, keeps_data=True,
+                             network=True, ok_codes=(0, 1, 3), extra_env={'SNYK_TOKEN': token})
         return _parse_json(output, 'snyk') if output.strip() else {}
 
     report = snyk('code', 'test')

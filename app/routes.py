@@ -7,9 +7,9 @@ from flask import Blueprint, abort, current_app, g, jsonify, redirect, render_te
 
 from auth.decorators import require_admin, require_role
 from auth.utils import get_audit_log_users, get_audit_logs, log_audit_event
-from modules import settings
+from modules import backup, https, sandbox, scheduler, settings
 from modules.access import can_see, visible_filter
-from modules.control_apis import ScanRejected, delete_scan, queue_scan
+from modules.control_apis import ScanRejected, delete_scan, queue_repositories, queue_scan
 from modules.fp_manager import pending_count
 from modules.history import get_scan_details, get_scan_history
 from modules.overview import get_overview_data
@@ -145,12 +145,7 @@ def api_scan_all():
     except GitHubError as e:
         return _error(str(e), 502)
     app = current_app._get_current_object()
-    queued, skipped = [], 0
-    for repo in repos:
-        try:
-            queued.append(queue_scan(app, g.current_user.id, repo, repo['branch'], scan_types))
-        except ScanRejected:
-            skipped += 1
+    queued, skipped = queue_repositories(app, g.current_user.id, repos, scan_types)
     log_audit_event(action='SCAN_ALL_TRIGGERED', resource_type='repository',
                     new_value={'queued': len(queued), 'skipped': skipped, 'scan_types': scan_types})
     message = f'{len(queued)} scan(s) queued' + (f', {skipped} skipped' if skipped else '')
@@ -226,8 +221,41 @@ def api_activity_users():
 @bp.route('/api/settings')
 @require_admin
 def api_settings():
+    next_run = scheduler.next_run()
     return jsonify({**settings.public_settings(), 'tools': tool_availability(),
-                    'snyk_installed': bool(find_tool('snyk'))})
+                    'snyk_installed': bool(find_tool('snyk')), 'isolation': sandbox.level(),
+                    'schedule': {**scheduler.get_schedule(), 'next_run': next_run.isoformat() if next_run else None},
+                    'backup': backup.public_info(), 'https': _https_info()})
+
+
+def _https_info():
+    try:
+        return {'addresses': https.addresses(),
+                'certificate': None if https.own_certificate() else https.authority_certificate()}
+    except https.HttpsError as e:
+        return {'addresses': [], 'error': str(e)}
+
+
+@bp.route('/api/settings/schedule', methods=['POST'])
+@require_admin
+def api_save_schedule():
+    data = require_object(request.get_json())
+    old = scheduler.get_schedule()
+    scheduler.save_schedule(text_field(data, 'frequency', 10, required=True), text_field(data, 'time', 5, required=True),
+                            data.get('weekday'), scan_types_field(data))
+    log_audit_event(action='SCHEDULE_UPDATED', resource_type='settings', old_value=old, new_value=scheduler.get_schedule())
+    return jsonify({'status': 'success', 'message': 'Schedule saved'})
+
+
+@bp.route('/api/backup', methods=['POST'])
+@require_admin
+def api_backup():
+    try:
+        name = backup.create_backup()
+    except backup.BackupError as e:
+        return _error(str(e), 500)
+    log_audit_event(action='BACKUP_CREATED', resource_type='backup', resource_id=name)
+    return jsonify({'status': 'success', 'message': f'Created {name}'})
 
 
 @bp.route('/api/settings/github', methods=['POST'])

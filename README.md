@@ -59,6 +59,10 @@ Only findings the pull request adds count. The commit it branched off is scanned
 
 Require the check `virtual_plumber/scan` in your branch protection rules to block merging. Settings can also close pull requests above a chosen severity.
 
+### Scheduled scans
+
+Under **Settings**, choose a daily or weekly time to scan the default branch of every repository. This finds vulnerabilities published after the code was written. A run missed while the app was off is made up for at the next start.
+
 ## Roles
 
 | | Viewer | Operator | Admin |
@@ -76,12 +80,15 @@ A viewer's request goes to the operator who created them, then to an admin. An o
 
 ## Running in production
 
-- The app listens on `127.0.0.1` only. To let colleagues on your network in, put an HTTPS reverse proxy in front of it and set `TRUSTED_PROXY_COUNT=1` and `ALLOWED_HOSTS`.
-- Run it as its own user, on a machine without access to anything it does not need: it processes untrusted code.
-- Back up `.env` and `virtual_plumber.db` together, and keep both private. `.env` holds the key that decrypts the credentials in the database.
+- The app listens on `127.0.0.1` only. To let colleagues on your network in, set `LAN_HOST` in `.env` to this machine's name or address and restart with `./start.sh`. The dashboard is then also at `https://<LAN_HOST>:8443`.
+  - Set `HTTPS_CERT` and `HTTPS_KEY` to use your company's certificate. Otherwise a private authority is created in `.https/`; distribute only `.https/pki/authorities/local/root.crt` to the devices that should trust it, never the key next to it.
+  - Open the port in the machine's firewall for your network only. Ports below 1024 need extra rights.
+  - With your own reverse proxy instead, set `TRUSTED_PROXY_COUNT=1` and `ALLOWED_HOSTS`.
+- Scanners run isolated from the app's files with bubblewrap, or with Linux's Landlock where that is not possible. Settings shows which. Still run the app as its own user: it processes untrusted code.
+- `.env` and the database are backed up daily to `backups/`, and the last 14 are kept. Set `BACKUP_DIR` to a folder on another disk. A backup contains the key and the credentials it decrypts: keep it as private as the originals. Scan results are not included. To restore, stop the dashboard and run `venv/bin/python scripts/restore_backup.py <file>`.
 - Run a single instance. The scan queue and login limits live in memory.
 
-See `SECURITY.md` for the security design and its limits.
+See `docs/Virtual-Plumber-Manual.pdf` for the illustrated manual with user stories, and `SECURITY.md` for the security design and its limits.
 
 ## Development
 

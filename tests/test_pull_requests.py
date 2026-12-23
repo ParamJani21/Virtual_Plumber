@@ -115,3 +115,46 @@ def test_second_copy_of_a_known_problem_is_new():
     findings = [finding(), finding(), finding('g')]
     mark_new(findings, [finding()])
     assert [f['new'] for f in findings] == [False, True, True]
+
+
+def test_one_comment_is_kept_up_to_date(watch, github, origin, tools, inline_jobs):
+    base = origin({'a.py': 'x\n'})
+    for content in 'yzw':
+        sha = origin({'a.py': content}, ref='refs/pull/5/head')
+        watch(pull(sha, base))
+    assert [(m, p) for m, p, _ in github if 'comments' in p] == [
+        ('POST', 'acme/shop/issues/5/comments'),
+        ('PATCH', 'acme/shop/issues/comments/901'), ('PATCH', 'acme/shop/issues/comments/901')]
+
+
+def test_comment_deleted_on_github_is_replaced(monkeypatch):
+    from modules import pr_comment
+    calls = []
+
+    class Response:
+        def __init__(self, status):
+            self.status_code = status
+
+        def json(self):
+            return {'id': 77}
+
+    def request(method, owner, name, path, **kw):
+        calls.append(method)
+        return Response(404 if method == 'PATCH' else 201)
+    monkeypatch.setattr(pr_comment, 'repo_request', request)
+    assert pr_comment.publish_pr_comment('acme', 'shop', 5, 'text', 12) == 77
+    assert calls == ['PATCH', 'POST']
+
+
+def test_deleted_scan_does_not_come_back(login, watch, github, origin, tools, inline_jobs):
+    base = origin({'a.py': 'x\n'})
+    sha = origin({'a.py': 'y\n'}, ref='refs/pull/5/head')
+    watch(pull(sha, base))
+    admin = login('root')
+    [scan] = admin.get('/api/history').get_json()['scans']
+    assert admin.post('/api/history/delete', {'scan_ids': [scan['scan_id']]}).get_json()['deleted'] == 1
+    assert admin.post('/api/history/delete', {'scan_ids': [scan['scan_id']]}).get_json()['deleted'] == 0
+    assert admin.get('/api/history').get_json()['scans'] == []
+    assert watch(pull(sha, base)) == 0
+    sha = origin({'a.py': 'z\n'}, ref='refs/pull/5/head')
+    assert watch(pull(sha, base)) == 1

@@ -61,7 +61,7 @@ def _needs_scan(repo, pr):
         ScanHistory.commit_sha == pr['sha'],
         # A new target branch changes which findings are new.
         ScanHistory.pr_base_ref == pr['base_ref'])]
-    if any(s == 'completed' or s in ACTIVE_STATES for s in states):
+    if any(s in ('completed', 'deleted') or s in ACTIVE_STATES for s in states):
         return False
     return len(states) < MAX_ATTEMPTS  # retry failures, but not forever
 

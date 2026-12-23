@@ -11,6 +11,7 @@ import secrets
 from functools import wraps
 
 from flask import g, jsonify, redirect, request, session, url_for
+from werkzeug.exceptions import SecurityError
 
 from auth.utils import load_session_user, log_audit_event
 
@@ -54,6 +55,8 @@ def _csrf_ok():
 def init_access_control(app):
     @app.before_request
     def enforce_access():
+        if isinstance(request.routing_exception, SecurityError):
+            raise request.routing_exception  # a host name outside ALLOWED_HOSTS
         endpoint = request.endpoint
         g.current_user = None if endpoint == 'static' else load_session_user()
         user = g.current_user

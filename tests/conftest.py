@@ -11,6 +11,7 @@ import pytest
 os.environ['VP_DATA_DIR'] = tempfile.mkdtemp(prefix='vp-tests-')
 for name in ('SNYK_TOKEN', 'COMPANY_NAME', 'GITHUB_WEBHOOK_SECRET', 'OPENGREP_RULES_DIR'):
     os.environ.pop(name, None)
+os.environ['SCANNER_SANDBOX'] = 'off'  # stand-in tools; tests/test_sandbox.py covers isolation
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from app import auth_routes, create_app, routes  # noqa: E402
@@ -105,6 +106,9 @@ def github(monkeypatch):
 
     class Response:
         status_code = 200
+
+        def json(self):
+            return {'id': 900 + sum(1 for m, p, _ in calls if m == 'POST' and p.endswith('/comments'))}
 
     def request(method, owner, name, path, **kw):
         calls.append((method, f'{owner}/{name}{path}', kw.get('json')))

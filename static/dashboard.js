@@ -4,6 +4,13 @@
 
 const role = document.body.dataset.role;
 const canScan = role === 'admin' || role === 'operator';
+const WEEKDAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+const ISOLATION = {
+  full: 'Full: scanners cannot see the app, other files or other programs',
+  partial: 'Partial: scanners cannot see the app\'s files. Install the package "bubblewrap" for full isolation.',
+  none: 'Not available on this system. Run the dashboard on a machine of its own.',
+  off: 'Turned off in .env',
+};
 let currentView = null;
 let renderId = 0;
 let refreshTimer = null;
@@ -444,9 +451,25 @@ async function settings() {
         checkbox('block', 'Close pull requests that exceed the threshold', 'They can be reopened after the findings are fixed', { checked: s.pr_block_enabled }),
         field('Threshold', select('severity', SEVERITIES.map(x => [x, x === 'CRITICAL' ? 'Critical' : `${titleCase(x)} or higher`]), s.pr_block_severity)),
       ], form => post('/api/settings/pr-scan', { pr_scan_enabled: form.has('scan'), pr_new_only: form.has('new_only'), pr_block_enabled: form.has('block'), pr_block_severity: form.get('severity') })),
+      settingsForm('Scheduled scans', 'Save schedule', [
+        h('div', { class: 'form-grid' },
+          field('How often', select('frequency', [['off', 'Off'], ['daily', 'Every day'], ['weekly', 'Every week']], s.schedule.frequency)),
+          field('Day (weekly only)', select('weekday', WEEKDAYS.map((d, i) => [String(i), d]), String(s.schedule.weekday))),
+          field('Time', h('input', { name: 'time', type: 'time', required: true, value: s.schedule.time }), 'Time zone of the server')),
+        h('div', { class: 'form-grid' }, SCAN_TYPES.map(([key, name]) =>
+          checkbox('scan_types', name, null, { value: key, checked: s.schedule.scan_types.includes(key) }))),
+        h('p', { class: 'muted small' }, s.schedule.next_run ? `Next run: ${s.schedule.next_run.replace('T', ' ').slice(0, 16)}. ` : '', 'Scans the default branch of every repository.'),
+      ], form => post('/api/settings/schedule', { frequency: form.get('frequency'), weekday: Number(form.get('weekday')), time: form.get('time').slice(0, 5), scan_types: selectedTypes(form) })),
       panel('Scanners', table(['Scanner', 'State'], Object.entries(s.tools).map(([tool, ready]) => h('tr', {}, h('td', {}, TOOL_NAMES[tool]),
         h('td', {}, h('span', { class: ready ? 'tag tag-ok' : 'tag' }, ready ? 'Ready' : tool === 'snyk' && s.snyk_installed ? 'Needs a token' : 'Not installed'),
           !ready && !(tool === 'snyk' && s.snyk_installed) && h('span', { class: 'muted small' }, ' Run ./setup.sh on the server')))))),
+      panel('Protection and backups', h('div', { class: 'panel-body form' }, h('dl', { class: 'facts' },
+        h('dt', {}, 'Scanner isolation'), h('dd', {}, ISOLATION[s.isolation]),
+        h('dt', {}, 'Network access'), h('dd', {}, s.https.error || (s.https.addresses.length ? s.https.addresses.join(', ') : 'This computer only. Set LAN_HOST in .env to let colleagues in over HTTPS.')),
+        s.https.certificate && s.https.addresses.length > 0 && [h('dt', {}, 'Certificate to trust'), h('dd', { class: 'mono break' }, s.https.certificate)],
+        h('dt', {}, 'Last backup'), h('dd', {}, formatDate(s.backup.latest)),
+        h('dt', {}, 'Backups'), h('dd', { class: 'break' }, `${s.backup.count} in ${s.backup.folder}. `, s.backup.keep ? `Made daily, the last ${s.backup.keep} are kept.` : 'Daily backups are off.')),
+      h('div', {}, h('button', { class: 'btn', type: 'button', onclick: e => busy(e.target, async () => { toast((await post('/api/backup', {})).message); show(); }) }, 'Back up now')))),
       settingsForm('Snyk (optional)', 'Save Snyk token', [
         field('API token', h('input', { name: 'snyk_token', type: 'password', required: true, autocomplete: 'new-password' }),
           `${s.snyk_token_set ? 'Saved' : 'Not set'}. Get one at app.snyk.io/account. Snyk scans send your code to Snyk.`),

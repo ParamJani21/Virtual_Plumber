@@ -19,10 +19,11 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from waitress import serve  # noqa: E402
 
 from app import create_app, initial_password_path  # noqa: E402
-from modules import pr_watcher  # noqa: E402
+from modules import https, pr_watcher, scheduler  # noqa: E402
 from modules.branding import company_name  # noqa: E402
 from modules.control_apis import shutdown  # noqa: E402
 from modules.env_config import env_config  # noqa: E402
+from modules.instance import AlreadyRunning, lock_instance  # noqa: E402
 from modules.scanners import tool_availability  # noqa: E402
 
 REPO_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -104,12 +105,19 @@ def main():
         os.execv(sys.executable, [sys.executable, *sys.argv])
 
     host = env_config.get_setting('HOST', '127.0.0.1')
-    port = choose_port(host)
     try:
+        instance = lock_instance()  # noqa: F841 (held until the process ends)
+        port = choose_port(host)
+        https.prepare()
         app = create_app()
+        https.start(port)
 
         print(f'\n{company_name()} security dashboard')
         print(f'  Local:    http://localhost:{port}')
+        for address in https.addresses():
+            print(f'  Network:  {address}')
+        if https.addresses() and not https.own_certificate():
+            print(f'  Certificate for other devices to trust:\n  {https.authority_certificate()}')
         if host not in ('127.0.0.1', 'localhost', '::1'):
             print(f'  Listening on {host}: put an HTTPS reverse proxy in front of it.')
         if os.path.exists(initial_password_path()):
@@ -119,12 +127,19 @@ def main():
             print(f"  Missing scanners: {', '.join(missing)}. Run ./setup.sh to install them.")
         print('\nPress Ctrl+C to stop\n')
         pr_watcher.start(app)
-        serve(app, host=host, port=port, threads=8, ident=None,
+        scheduler.start(app)
+        # The proxy's headers (client address, https) are only kept when there is one.
+        proxied = env_config.get_int('TRUSTED_PROXY_COUNT', 0, 0, 5) > 0
+        serve(app, host=host, port=port, threads=8, ident=None, clear_untrusted_proxy_headers=not proxied,
               max_request_body_size=25 * 1024 * 1024)
     except KeyboardInterrupt:
         pass
+    except (AlreadyRunning, https.HttpsError) as e:
+        sys.exit(str(e))
     finally:
         pr_watcher.stop()
+        scheduler.stop()
+        https.stop()
         shutdown()
 
 
