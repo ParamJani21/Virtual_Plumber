@@ -15,6 +15,7 @@ LOGS_DIR = os.path.join(DATA_DIR, 'logs')
 SCANS_DIR = os.path.join(LOGS_DIR, 'tool-output')
 TMP_DIR = os.path.join(DATA_DIR, 'tmp')
 SCANNER_HOME = os.path.join(DATA_DIR, '.scanner-home')
+TOOLS_DIR = os.path.join(ROOT_DIR, '.tools', 'bin')
 RULES_DIR = os.path.join(ROOT_DIR, 'rules')
 
 

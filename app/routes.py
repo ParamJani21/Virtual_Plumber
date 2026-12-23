@@ -17,7 +17,7 @@ from modules.ratelimit import RateLimiter
 from modules.repos import (
     GitHubError, find_repository, get_repositories, get_repository_branches, get_repository_stats,
 )
-from modules.scanners import tool_availability
+from modules.scanners import find_tool, tool_availability
 from validators.input_validators import (
     InputError, bool_field, is_valid_branch, is_valid_owner, is_valid_repo, is_valid_scan_id,
     is_valid_sha, require_object, scan_types_field, text_field,
@@ -215,7 +215,8 @@ def api_activity_users():
 @bp.route('/api/settings')
 @require_admin
 def api_settings():
-    return jsonify({**settings.public_settings(), 'tools': tool_availability()})
+    return jsonify({**settings.public_settings(), 'tools': tool_availability(),
+                    'snyk_installed': bool(find_tool('snyk'))})
 
 
 @bp.route('/api/settings/github', methods=['POST'])
@@ -228,6 +229,7 @@ def api_save_github():
         private_key=text_field(data, 'github_private_key', 20000, multiline=True),
         ngrok_token=text_field(data, 'ngrok_token', 512),
         webhook_secret=text_field(data, 'webhook_secret', 512),
+        snyk_token=text_field(data, 'snyk_token', 512),
     )
     if not changed:
         raise InputError('Nothing to save')

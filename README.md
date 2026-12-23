@@ -11,13 +11,15 @@ Self-hosted security dashboard for GitHub repositories. It scans branches and pu
 
 ## Install
 
-Linux or WSL, Python 3.10 or newer.
+Any Linux distribution, or WSL on Windows, on x86-64 or ARM64:
 
 ```bash
-./setup.sh                     # asks for your company name, installs the tools
-source venv/bin/activate
-python3 run.py                 # http://localhost:5000
+./start.sh                     # http://localhost:5000
 ```
+
+This installs everything on the first run, without questions, and then starts the dashboard. Expect about 700 MB of downloads. The scanners are pinned, checked by SHA-256 and kept in this folder. `sudo` is only used if git, curl or Python 3.10+ is missing. `./setup.sh` installs without starting.
+
+Snyk also needs an API token, which you can enter in Settings.
 
 Sign in as `admin`. The one-time password is in `initial-admin-password.txt`; the file is deleted once you choose your own. If you lose access, run `python3 scripts/init_db.py`.
 

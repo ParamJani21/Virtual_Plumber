@@ -88,11 +88,13 @@ def get_webhook_secret():
     return env_config.get_setting('GITHUB_WEBHOOK_SECRET')
 
 
-def save_github_settings(app_id='', app_name='', private_key='', ngrok_token='', webhook_secret=''):
+def save_github_settings(app_id='', app_name='', private_key='', ngrok_token='', webhook_secret='',
+                         snyk_token=''):
     """Store the provided values. Empty values leave the current one as it is."""
     if app_id and not _APP_ID_RE.fullmatch(app_id):
         raise InputError('The GitHub App ID is not valid')
-    for label, value in (('ngrok token', ngrok_token), ('webhook secret', webhook_secret)):
+    for label, value in (('ngrok token', ngrok_token), ('webhook secret', webhook_secret),
+                         ('Snyk token', snyk_token)):
         if value and not _TOKEN_RE.fullmatch(value):
             raise InputError(f'The {label} contains invalid characters')
     if webhook_secret and len(webhook_secret) < 16:
@@ -114,6 +116,7 @@ def save_github_settings(app_id='', app_name='', private_key='', ngrok_token='',
         ('GITHUB_APP_NAME', app_name),
         ('NGROK_OAUTH_TOKEN', ngrok_token),
         ('GITHUB_WEBHOOK_SECRET', webhook_secret),
+        ('SNYK_TOKEN', snyk_token),
     ) if v}
     if env_changes:
         env_config.update(env_changes)
@@ -150,6 +153,7 @@ def public_settings():
         'private_key_set': bool(private_key),
         'webhook_secret_set': bool(get_webhook_secret()),
         'ngrok_token_set': bool(env_config.get_setting('NGROK_OAUTH_TOKEN')),
+        'snyk_token_set': env_config.get_setting('SNYK_TOKEN') not in ('', 'skip'),
         'credential_error': credential_error,
     }
 

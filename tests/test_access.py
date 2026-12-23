@@ -4,6 +4,7 @@ import pytest
 from conftest import PASSWORD, Client
 from models.database import Session, User, db
 from modules import settings
+from modules.env_config import env_config
 
 READ_ALL = ['/api/me', '/api/overview', '/api/repos', '/api/history', '/api/fp/requests', '/api/fp/pending-count', '/dashboard']
 ADMIN_ONLY = [
@@ -162,13 +163,16 @@ def test_settings_never_return_secrets(app, login):
     pem = rsa.generate_private_key(65537, 2048).private_bytes(
         serialization.Encoding.PEM, serialization.PrivateFormat.TraditionalOpenSSL, serialization.NoEncryption()).decode()
     admin = login('root')
-    body = {'github_app_id': '123', 'github_private_key': pem, 'webhook_secret': 'whsec-0123456789abcdef', 'ngrok_token': 'ngrok-secret-token'}
+    body = {'github_app_id': '123', 'github_private_key': pem, 'webhook_secret': 'whsec-0123456789abcdef', 'ngrok_token': 'ngrok-secret-token',
+            'snyk_token': 'snyk-secret-token'}
     assert admin.post('/api/settings/github', body).status_code == 200
     text = admin.get('/api/settings').get_data(as_text=True)
     assert json.loads(text)['private_key_set'] is True
-    for secret in ('PRIVATE KEY', 'whsec-', 'ngrok-secret', pem.splitlines()[1]):
+    assert json.loads(text)['snyk_token_set'] is True
+    for secret in ('PRIVATE KEY', 'whsec-', 'ngrok-secret', 'snyk-secret', pem.splitlines()[1]):
         assert secret not in text
     assert admin.post('/api/settings/github', {'webhook_secret': 'back\\nslash-0123456789'}).status_code == 400
+    env_config.save_setting('SNYK_TOKEN', '')
     # Saving one field must not wipe the others
     assert admin.post('/api/settings/github', {'github_app_name': 'n'}).status_code == 200
     with app.app_context():

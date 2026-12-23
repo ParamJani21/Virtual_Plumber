@@ -25,10 +25,8 @@
 ## Quick Start
 
 ```bash
-./setup.sh
-source venv/bin/activate
-python3 run.py          # http://localhost:5000
-pip install -r requirements-dev.txt && pytest
+./start.sh              # installs what is missing, then http://localhost:5000
+venv/bin/pip install -r requirements-dev.txt && venv/bin/pytest
 ```
 
 API calls need a session cookie and, for changes, the `X-CSRF-Token` header (see `static/common.js:api`).
@@ -38,6 +36,7 @@ API calls need a session cookie and, for changes, the `X-CSRF-Token` header (see
 ## File Structure
 
 ```
+├── start.sh, setup.sh          # Install (pinned, checksummed tools in .tools/bin) and start
 ├── run.py                      # Starts waitress, optional ngrok tunnel, update check
 ├── .env                        # Settings and secrets (see .env.example)
 ├── app/

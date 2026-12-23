@@ -58,7 +58,7 @@ def _tool_path():
     home = os.path.expanduser('~')
     extra = [os.path.join(home, p) for p in
              ('.local/bin', 'go/bin', '.npm-global/bin', '.opengrep/cli/latest')]
-    return os.pathsep.join([os.environ.get('PATH', os.defpath), *extra])
+    return os.pathsep.join([paths.TOOLS_DIR, os.environ.get('PATH', os.defpath), *extra])
 
 
 def find_tool(name):

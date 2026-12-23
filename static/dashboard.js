@@ -414,7 +414,12 @@ async function settings() {
         field('ngrok subdomain', h('input', { name: 'subdomain', value: s.ngrok_subdomain, maxlength: '63', placeholder: 'my-company-security' }), 'Without ".ngrok-free.dev". Used after a restart.'),
       ], form => post('/api/settings/ngrok', { subdomain: form.get('subdomain') })),
       panel('Scanners', table(['Scanner', 'State'], Object.entries(s.tools).map(([tool, ready]) => h('tr', {}, h('td', {}, TOOL_NAMES[tool]),
-        h('td', {}, h('span', { class: ready ? 'tag tag-ok' : 'tag' }, ready ? 'Ready' : 'Not available'))))))));
+        h('td', {}, h('span', { class: ready ? 'tag tag-ok' : 'tag' }, ready ? 'Ready' : tool === 'snyk' && s.snyk_installed ? 'Needs a token' : 'Not installed'),
+          !ready && !(tool === 'snyk' && s.snyk_installed) && h('span', { class: 'muted small' }, ' Run ./setup.sh on the server')))))),
+      settingsForm('Snyk (optional)', 'Save Snyk token', [
+        field('API token', h('input', { name: 'snyk_token', type: 'password', required: true, autocomplete: 'new-password' }),
+          `${s.snyk_token_set ? 'Saved' : 'Not set'}. Get one at app.snyk.io/account. Snyk scans send your code to Snyk.`),
+      ], form => post('/api/settings/github', Object.fromEntries(form)))));
 }
 
 // ------------------------------------------------------------------ Router

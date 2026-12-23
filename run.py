@@ -8,7 +8,6 @@ started from a terminal, so the app also runs unattended.
 
 import os
 import re
-import shutil
 import signal
 import socket
 import subprocess
@@ -24,6 +23,7 @@ from app import create_app, initial_password_path  # noqa: E402
 from modules.branding import company_name  # noqa: E402
 from modules.control_apis import shutdown  # noqa: E402
 from modules.env_config import env_config  # noqa: E402
+from modules.scanners import find_tool, tool_availability  # noqa: E402
 
 REPO_DIR = os.path.dirname(os.path.abspath(__file__))
 UPDATE_URL = 'https://github.com/ParamJani21/Virtual_Plumber.git'
@@ -97,14 +97,6 @@ def choose_port(host):
     return port
 
 
-def ask_snyk():
-    if env_config.get_setting('SNYK_TOKEN') or not INTERACTIVE:
-        return
-    token = ask('Snyk API token (optional, Enter to skip):')
-    # "skip" is remembered so the question is not repeated on every start.
-    env_config.save_setting('SNYK_TOKEN', token or 'skip')
-
-
 # ------------------------------------------------------------------- Tunnel
 
 def start_ngrok(port):
@@ -113,10 +105,11 @@ def start_ngrok(port):
     token = env_config.get_setting('NGROK_OAUTH_TOKEN')
     if not token:
         return None
-    if not shutil.which('ngrok'):
+    ngrok = find_tool('ngrok')
+    if not ngrok:
         print('ngrok is not installed, continuing without a tunnel')
         return None
-    command = ['ngrok', 'http', str(port), '--log=stderr', '--log-level=error']
+    command = [ngrok, 'http', str(port), '--log=stderr', '--log-level=error']
     subdomain = env_config.get_setting('NGROK_SUBDOMAIN')
     if subdomain and re.fullmatch(r'[a-z0-9-]{1,63}', subdomain):
         command.append(f'--url={subdomain}.ngrok-free.dev')
@@ -162,7 +155,6 @@ def main():
 
     host = env_config.get_setting('HOST', '127.0.0.1')
     port = choose_port(host)
-    ask_snyk()
     try:
         public_url = start_ngrok(port)
         if ngrok_process is not None and not env_config.get_setting('TRUSTED_PROXY_COUNT'):
@@ -178,6 +170,9 @@ def main():
             print(f'  Listening on {host}: put an HTTPS reverse proxy in front of it.')
         if os.path.exists(initial_password_path()):
             print(f'\n  First login: user "admin", one-time password in\n  {initial_password_path()}')
+        missing = [t for t, ready in tool_availability().items() if not ready and t != 'snyk']
+        if missing:
+            print(f"  Missing scanners: {', '.join(missing)}. Run ./setup.sh to install them.")
         print('\nPress Ctrl+C to stop\n')
         serve(app, host=host, port=port, threads=8, ident=None,
               max_request_body_size=25 * 1024 * 1024)

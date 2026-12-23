@@ -6,6 +6,8 @@ logs/
 *.db-shm
 tmp/
 .scanner-home/
+.tools/
+rules/opengrep-rules.new/
 rules/opengrep-rules/
 
 # Secrets
