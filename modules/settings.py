@@ -1,206 +1,185 @@
 """
-Settings Tab Module - Configuration and preferences
-Handles GitHub credentials - now stored encrypted in database instead of .env
+Application settings.
+
+GitHub App credentials are encrypted in the database. The webhook secret and
+ngrok values stay in .env because run.py needs them before the app starts.
+Secrets are write-only: nothing here returns one to a client.
 """
 
+import logging
+import re
+
+from cryptography.hazmat.primitives.asymmetric.rsa import RSAPrivateKey
+from cryptography.hazmat.primitives.serialization import load_pem_private_key
+
+from models.database import AppSetting, User, db
 from modules.env_config import env_config
-from models.database import db, User
-from utils.crypto_utils import encrypt_credential, decrypt_credential
-from datetime import datetime
-from flask import current_app
+from utils.crypto_utils import (
+    CredentialError, decrypt_credential, decrypt_legacy_credential, encrypt_credential,
+)
+from validators.input_validators import InputError
+
+logger = logging.getLogger(__name__)
+
+BLOCK_SEVERITIES = ('CRITICAL', 'HIGH', 'MEDIUM', 'LOW')
+_APP_ID_RE = re.compile(r'[A-Za-z0-9.]{1,64}')
+_SUBDOMAIN_RE = re.compile(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?')
+_TOKEN_RE = re.compile(r'[\x21-\x5b\x5d-\x7e]{1,512}')  # no backslash: .env uses it to escape
 
 
-def get_settings():
-    """
-    Fetch all system settings
-    """
-    github_creds = env_config.get_github_credentials()
-    
+def _get(key, default=None):
+    row = db.session.get(AppSetting, key)
+    return default if row is None or row.value is None else row.value
+
+
+def _set(key, value):
+    row = db.session.get(AppSetting, key)
+    if row is None:
+        db.session.add(AppSetting(key=key, value=value))
+    else:
+        row.value = value
+
+
+# ---------------------------------------------------------------- PR policy
+
+def get_pr_policy():
     return {
-        'general': {},
-        'scanning': {},
-        'notifications': {},
-        'integrations': {},
-        'policies': {},
-        'security': {},
-        'github': github_creds
+        'pr_scan_enabled': _get('pr_scan_enabled', '1') == '1',
+        'pr_block_enabled': _get('pr_block_enabled', '0') == '1',
+        'pr_block_severity': _get('pr_block_severity', 'HIGH'),
     }
 
 
-def get_integration_status():
-    """Get status of all integrations"""
-    settings = get_settings()
-    integrations = []
-    for name, config in settings['integrations'].items():
-        integrations.append({
-            'name': name.upper(),
-            'enabled': config.get('enabled', False),
-            'connected': config.get('connected', False),
-            'status': 'connected' if config.get('connected') else 'disconnected'
-        })
-    return integrations
+def save_pr_policy(scan_enabled, block_enabled, severity):
+    if severity not in BLOCK_SEVERITIES:
+        raise InputError('Invalid severity threshold')
+    _set('pr_scan_enabled', '1' if scan_enabled else '0')
+    _set('pr_block_enabled', '1' if block_enabled else '0')
+    _set('pr_block_severity', severity)
+    db.session.commit()
 
 
-def get_notification_settings():
-    """Get notification preferences"""
-    settings = get_settings()
-    return settings['notifications']
+# -------------------------------------------------------------- Credentials
 
-
-def update_setting(key, value):
-    """Update a specific setting"""
-    return {'status': 'success', 'message': f'Setting {key} updated successfully'}
-
-
-def save_github_credentials(github_app_id: str, 
-                           github_app_name: str, 
-                           github_secret_key: str, 
-                           ngrok_oauth_token: str,
-                           github_webhook_secret: str = '',
-                           user_id: int = None) -> dict:
-    """
-    Save GitHub credentials encrypted to database (User model)
-    Falls back to .env if user_id not provided (for backwards compatibility)
-    
-    Args:
-        github_app_id: GitHub App ID
-        github_app_name: GitHub App Name
-        github_secret_key: GitHub Secret Key (Private Key)
-        ngrok_oauth_token: ngrok OAuth Token
-        github_webhook_secret: GitHub Webhook Secret for signature verification
-        user_id: User ID to associate credentials with (current user)
-    
-    Returns:
-        Status dictionary with success/error message
-    """
+def _normalise_private_key(pem):
+    pem = pem.replace('\\n', '\n').replace('\r\n', '\n').strip() + '\n'
     try:
-        # If user_id provided, store in database with encryption
-        if user_id:
-            user = User.query.get(user_id)
-            if not user:
-                return {
-                    'status': 'error',
-                    'message': 'User not found'
-                }
-            
+        key = load_pem_private_key(pem.encode(), password=None)
+    except (ValueError, TypeError) as e:
+        raise InputError('The private key is not a valid PEM file') from e
+    if not isinstance(key, RSAPrivateKey):
+        raise InputError('The private key must be an RSA key, as issued by GitHub')
+    return pem
+
+
+def get_github_app_credentials():
+    """(app_id, private_key) for server-side use, or (None, None)."""
+    app_id = decrypt_credential(_get('github_app_id'))
+    private_key = decrypt_credential(_get('github_private_key'))
+    if app_id and private_key:
+        return app_id, private_key
+    app_id = env_config.get_setting('GITHUB_APP_ID')
+    private_key = (env_config.get_setting('GITHUB_SECRET_KEY')
+                   or env_config.get_setting('GITHUB_PRIVATE_KEY'))
+    return (app_id, private_key) if app_id and private_key else (None, None)
+
+
+def get_webhook_secret():
+    return env_config.get_setting('GITHUB_WEBHOOK_SECRET')
+
+
+def save_github_settings(app_id='', app_name='', private_key='', ngrok_token='', webhook_secret=''):
+    """Store the provided values. Empty values leave the current one as it is."""
+    if app_id and not _APP_ID_RE.fullmatch(app_id):
+        raise InputError('The GitHub App ID is not valid')
+    for label, value in (('ngrok token', ngrok_token), ('webhook secret', webhook_secret)):
+        if value and not _TOKEN_RE.fullmatch(value):
+            raise InputError(f'The {label} contains invalid characters')
+    if webhook_secret and len(webhook_secret) < 16:
+        raise InputError('Use a webhook secret of at least 16 characters')
+    if private_key:
+        private_key = _normalise_private_key(private_key)
+
+    current_id, current_key = get_github_app_credentials()
+    changed = []
+    if app_id or private_key:
+        # Written as a pair so an ID is never combined with another app's key.
+        new_id, new_key = app_id or current_id, private_key or current_key
+        if new_id:
+            _set('github_app_id', encrypt_credential(new_id))
+        if new_key:
+            _set('github_private_key', encrypt_credential(new_key))
+        changed += [n for n, v in (('github_app_id', app_id), ('github_private_key', private_key)) if v]
+    env_changes = {k: v for k, v in (
+        ('GITHUB_APP_NAME', app_name),
+        ('NGROK_OAUTH_TOKEN', ngrok_token),
+        ('GITHUB_WEBHOOK_SECRET', webhook_secret),
+    ) if v}
+    if env_changes:
+        env_config.update(env_changes)
+        changed += [k.lower() for k in env_changes]
+    db.session.commit()
+
+    from modules.repos import clear_caches
+    clear_caches()
+    return changed
+
+
+def save_ngrok_subdomain(subdomain):
+    subdomain = subdomain.lower()
+    if subdomain and not _SUBDOMAIN_RE.fullmatch(subdomain):
+        raise InputError('Enter only the subdomain: letters, numbers and hyphens')
+    env_config.save_setting('NGROK_SUBDOMAIN', subdomain)
+    return subdomain
+
+
+def public_settings():
+    """What the settings page needs. Secrets are reported as set / not set."""
+    try:
+        app_id, private_key = get_github_app_credentials()
+        credential_error = None
+    except CredentialError as e:
+        logger.error('GitHub credentials unavailable: %s', e)
+        app_id = private_key = None
+        credential_error = 'Stored GitHub credentials cannot be decrypted. Enter them again.'
+    return {
+        **get_pr_policy(),
+        'github_app_id': app_id or '',
+        'github_app_name': env_config.get_setting('GITHUB_APP_NAME'),
+        'ngrok_subdomain': env_config.get_setting('NGROK_SUBDOMAIN'),
+        'private_key_set': bool(private_key),
+        'webhook_secret_set': bool(get_webhook_secret()),
+        'ngrok_token_set': bool(env_config.get_setting('NGROK_OAUTH_TOKEN')),
+        'credential_error': credential_error,
+    }
+
+
+def migrate_legacy_settings():
+    """Move settings that used to live on individual user rows.
+
+    Only administrators' rows are considered: earlier versions let any user
+    store credentials.
+    """
+    admins = User.query.filter_by(role='admin').order_by(User.id).all()
+    if _get('pr_block_severity') is None and admins:
+        first = admins[0]
+        severity = first.pr_block_severity if first.pr_block_severity in BLOCK_SEVERITIES else 'HIGH'
+        save_pr_policy(first.pr_scan_enabled is not False, bool(first.pr_block_enabled), severity)
+
+    if _get('github_private_key') is None:
+        for admin in admins:
+            if not (admin.encrypted_github_app_id and admin.encrypted_github_key):
+                continue
             try:
-                # Encrypt sensitive data for database storage
-                encrypted_app_id = encrypt_credential(github_app_id) if github_app_id else None
-                encrypted_secret_key = encrypt_credential(github_secret_key) if github_secret_key else None
-                
-                # Store encrypted app credentials in user record
-                user.encrypted_github_app_id = encrypted_app_id
-                user.encrypted_github_key = encrypted_secret_key
-                user.github_credentials_updated_at = datetime.utcnow()
-                
-                db.session.commit()
-                
-                current_app.logger.debug(f'GitHub credentials encrypted and stored for user {user_id}')
-                
-                # IMPORTANT: Always save ngrok token and webhook secret to .env
-                # These are needed by run.py on startup to access public services
-                if ngrok_oauth_token or github_webhook_secret:
-                    env_config.save_github_credentials(
-                        app_id=github_app_id if github_app_id else '',
-                        app_name=github_app_name if github_app_name else '',
-                        secret_key='',  # Don't save secret key to .env (use DB instead)
-                        oauth_token=ngrok_oauth_token if ngrok_oauth_token else '',
-                        webhook_secret=github_webhook_secret if github_webhook_secret else ''
-                    )
-                    current_app.logger.debug(f'ngrok token and webhook secret saved to .env for user {user_id}')
-                
-                return {
-                    'status': 'success',
-                    'message': 'GitHub credentials saved successfully',
-                    'credentials': get_github_credentials_for_user(user_id)
-                }
-            except Exception as e:
-                db.session.rollback()
-                current_app.logger.error(f'Failed to encrypt/store credentials: {e}')
-                return {
-                    'status': 'error',
-                    'message': f'Failed to save credentials: {str(e)}'
-                }
-        else:
-            # Fallback: save to .env (legacy)
-            success = env_config.save_github_credentials(
-                app_id=github_app_id,
-                app_name=github_app_name,
-                secret_key=github_secret_key,
-                oauth_token=ngrok_oauth_token,
-                webhook_secret=github_webhook_secret
-            )
-            
-            if success:
-                return {
-                    'status': 'success',
-                    'message': 'GitHub credentials saved to .env (not encrypted)',
-                    'credentials': env_config.get_github_credentials()
-                }
-            else:
-                return {
-                    'status': 'error',
-                    'message': 'Failed to save credentials to .env file'
-                }
-    except Exception as e:
-        return {
-            'status': 'error',
-            'message': f'Error saving credentials: {str(e)}'
-        }
-
-
-def get_github_credentials_for_user(user_id: int) -> dict:
-    """
-    Retrieve and decrypt GitHub credentials for a specific user
-    Also reads ngrok token and webhook secret from .env
-    
-    Args:
-        user_id: User ID
-        
-    Returns:
-        Dictionary with decrypted GitHub settings and .env values
-    """
-    try:
-        user = User.query.get(user_id)
-        if not user:
-            return {}
-        
-        # Decrypt credentials from database
-        app_id = decrypt_credential(user.encrypted_github_app_id) if user.encrypted_github_app_id else ''
-        secret_key = decrypt_credential(user.encrypted_github_key) if user.encrypted_github_key else ''
-        
-        # Mask secret key for display (only show last 10 chars)
-        masked_key = ('*' * max(0, len(secret_key) - 10)) + secret_key[-10:] if secret_key else ''
-        
-        # Get ngrok token and webhook secret from .env
-        env_creds = env_config.get_github_credentials()
-        ngrok_token = env_creds.get('ngrok_oauth_token', '')
-        webhook_secret = env_creds.get('github_webhook_secret', '')
-        
-        # Mask tokens for display
-        masked_ngrok_token = ('*' * max(0, len(ngrok_token) - 8)) + ngrok_token[-8:] if ngrok_token else ''
-        masked_webhook_secret = ('*' * max(0, len(webhook_secret) - 8)) + webhook_secret[-8:] if webhook_secret else ''
-        
-        return {
-            'github_app_id': app_id,
-            'github_app_id_masked': ('*' * max(0, len(app_id) - 4)) + app_id[-4:] if app_id else '',
-            'github_secret_key_masked': masked_key,
-            'ngrok_oauth_token': ngrok_token,
-            'ngrok_oauth_token_masked': masked_ngrok_token,
-            'github_webhook_secret': webhook_secret,
-            'github_webhook_secret_masked': masked_webhook_secret,
-            'updated_at': user.github_credentials_updated_at.isoformat() if user.github_credentials_updated_at else None
-        }
-    except Exception as e:
-        current_app.logger.error(f'Error retrieving credentials for user {user_id}: {e}')
-        return {}
-
-
-def get_github_credentials() -> dict:
-    """
-    Retrieve GitHub credentials from .env file
-    
-    Returns:
-        Dictionary with GitHub settings
-    """
-    return env_config.get_github_credentials()
+                app_id = decrypt_legacy_credential(admin.encrypted_github_app_id)
+                key = decrypt_legacy_credential(admin.encrypted_github_key)
+            except CredentialError as e:
+                logger.warning('Skipping stored GitHub credentials of user %s: %s', admin.id, e)
+                continue
+            _set('github_app_id', encrypt_credential(app_id))
+            _set('github_private_key', encrypt_credential(key))
+            logger.info('Re-encrypted GitHub credentials with ENCRYPTION_KEY')
+            break
+    if _get('github_private_key') is not None:
+        User.query.update({User.encrypted_github_app_id: None, User.encrypted_github_key: None})
+    db.session.commit()

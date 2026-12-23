@@ -2,8 +2,11 @@
 
 set -e
 
+cd "$(dirname "$0")"
+umask 077
+
 echo "========================================="
-echo "  VIRTUAL_PLUMBER Setup Script"
+echo "  Security Dashboard Setup"
 echo "========================================="
 
 # Check if running in WSL or Linux
@@ -21,29 +24,20 @@ python3 -m venv venv
 source venv/bin/activate
 
 echo ""
-echo "==> Step 1b: Configuring port..."
-read -p "  Use default port 5000? [Y/n]: " port_choice
-case "$port_choice" in
-    [Nn]*)
-        while true; do
-            read -p "  Enter custom port number (1024-65535): " custom_port
-            if [[ "$custom_port" =~ ^[0-9]+$ ]] && [ "$custom_port" -ge 1024 ] && [ "$custom_port" -le 65535 ]; then
-                echo "FLASK_PORT=$custom_port" >> .env
-                echo "  [✓] Port set to $custom_port"
-                break
-            else
-                echo "  [!] Invalid port. Enter a number between 1024-65535."
-            fi
-        done
-        ;;
-    *)
-        echo "  [✓] Using default port 5000"
-        ;;
-esac
+echo "==> Step 1b: Configuration..."
+if [ -f .env ]; then
+    echo "  [SKIP] .env already exists"
+else
+    read -r -p "  Company name to show in the dashboard: " company
+    company=$(printf '%s' "$company" | tr -d '\000-\037"\\')
+    grep -v '^COMPANY_NAME=' .env.example > .env
+    printf 'COMPANY_NAME="%s"\n' "${company:-Your Company}" >> .env
+    echo "  [✓] Created .env (edit it to change the port or other settings)"
+fi
 
 echo "==> Step 2: Installing Python dependencies..."
 pip install --upgrade pip
-pip install -r requirements.txt --break-system-packages
+pip install -r requirements.txt
 
 echo "==> Step 3: Installing Security Tools..."
 
@@ -56,14 +50,6 @@ else
 fi
 # OpenGrep installs to ~/.local/bin — ensure it's on PATH for verification
 export PATH="$HOME/.local/bin:$PATH"
-
-# Slither
-echo "  - Installing Slither..."
-if command -v slither &> /dev/null; then
-    echo "    [SKIP] Slither already installed"
-else
-    pip install slither-analyzer --break-system-packages || echo "    [WARN] Slither installation failed"
-fi
 
 # Trivy
 echo "  - Installing Trivy..."
@@ -129,9 +115,10 @@ else
             NGROK_DIR="$HOME/.local/bin"
             mkdir -p "$NGROK_DIR"
         fi
-        wget -q https://bin.equinox.io/c/bNyj1mQVY4c/ngrok-v3-stable-linux-amd64.tgz -O /tmp/ngrok.tgz
-        tar -xzf /tmp/ngrok.tgz -C "$NGROK_DIR"
-        rm -f /tmp/ngrok.tgz
+        NGROK_TMP=$(mktemp -d)
+        wget -q https://bin.equinox.io/c/bNyj1mQVY4c/ngrok-v3-stable-linux-amd64.tgz -O "$NGROK_TMP/ngrok.tgz" \
+            && tar -xzf "$NGROK_TMP/ngrok.tgz" -C "$NGROK_DIR" ngrok || echo "    [WARN] ngrok installation failed"
+        rm -rf "$NGROK_TMP"
         export PATH="$NGROK_DIR:$PATH"
     fi
 fi
@@ -146,14 +133,13 @@ else
     echo "    [WARN] npm not found, skipping Snyk (install nodejs first)"
 fi
 
-echo "==> Step 3b: Cloning semgrep rules..."
-if [ -d "rules/semgrep-rules" ] && [ "$(find rules/semgrep-rules -name '*.yaml' 2>/dev/null | wc -l)" -gt 0 ]; then
-    echo "  [SKIP] rules/semgrep-rules already exists ($(find rules/semgrep-rules -name '*.yaml' | wc -l) rules)"
+echo "==> Step 3b: Installing OpenGrep rules..."
+RULES_DIR="rules/opengrep-rules"
+if [ -n "$(find "$RULES_DIR" -name '*.yaml' -print -quit 2>/dev/null)" ]; then
+    echo "  [SKIP] Rules already installed"
 else
-    echo "  - Cloning semgrep-rules repo..."
-    rm -rf rules/semgrep-rules
     mkdir -p rules
-    git clone --depth 1 https://github.com/semgrep/semgrep-rules.git rules/semgrep-rules || echo "    [WARN] Rules clone failed"
+    git clone --depth 1 https://github.com/opengrep/opengrep-rules.git "$RULES_DIR" || echo "    [WARN] Rules download failed"
 fi
 
 echo ""
@@ -173,23 +159,16 @@ verify_tool() {
 
 verify_tool git "Git"
 verify_tool opengrep "OpenGrep"
-verify_tool slither "Slither"
 verify_tool trufflehog "TruffleHog"
 verify_tool trivy "Trivy"
 verify_tool snyk "Snyk"
 verify_tool ngrok "ngrok"
 
-# Verify semgrep rules
-if [ -d "rules/semgrep-rules" ]; then
-    RULE_COUNT=$(find rules/semgrep-rules -name '*.yaml' 2>/dev/null | wc -l)
-    if [ "$RULE_COUNT" -gt 0 ]; then
-        echo "  ✓ semgrep-rules: $RULE_COUNT rules"
-    else
-        echo "  ✗ semgrep-rules: empty directory (will re-clone on next run)"
-        rm -rf rules/semgrep-rules
-    fi
+RULE_COUNT=$(find "$RULES_DIR" -name '*.yaml' 2>/dev/null | wc -l)
+if [ "$RULE_COUNT" -gt 0 ]; then
+    echo "  ✓ OpenGrep rules: $RULE_COUNT files"
 else
-    echo "  ✗ semgrep-rules: NOT FOUND (will clone on next run)"
+    echo "  ✗ OpenGrep rules: NOT FOUND (code scans will be skipped, run this script again)"
 fi
 
 echo ""
@@ -202,5 +181,4 @@ echo "Next steps:"
 echo "  1. Activate virtual environment: source venv/bin/activate"
 echo "  2. Run: python3 run.py"
 echo "  3. Login at: http://localhost:$FLASK_PORT"
-echo "  4. Default admin: admin / Securepass123@#"
-echo ""
+echo "  4. Sign in as admin. The one-time password is in initial-admin-password.txt"

@@ -1,198 +1,147 @@
 """
-Environment Configuration Manager
-Handles reading and writing .env file for storing credentials
-Location: Root directory .env file
+Environment configuration manager.
+
+Reads and writes the .env file. Values are re-read whenever the file changes,
+so editing .env (for example COMPANY_NAME) takes effect without a restart.
 """
 
+import logging
 import os
-from pathlib import Path
+import re
+import tempfile
+import threading
 from typing import Dict, Optional
+
+from modules.paths import ENV_PATH
+
+logger = logging.getLogger(__name__)
+
+_KEY_RE = re.compile(r'^[A-Za-z_][A-Za-z0-9_]*$')
+# Any control character except \n (which is escaped on write). A raw \r or
+# similar would let a value start a new line and define other variables.
+_FORBIDDEN_RE = re.compile(r'[\x00-\x09\x0b-\x1f\x7f\x85\u2028\u2029]')
 
 
 class EnvConfigManager:
-    """Manages .env file operations for storing credentials securely"""
-    
-    def __init__(self, env_path: Optional[str] = None):
-        """
-        Initialize EnvConfigManager
-        
-        Args:
-            env_path: Path to .env file. Defaults to root/.env
-        """
-        if env_path is None:
-            # Get root directory (VIRTUAL_PLUMBER folder parent or itself)
-            root_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-            self.env_path = os.path.join(root_dir, '.env')
-        else:
-            self.env_path = env_path
-    
-    def read_env(self) -> Dict[str, str]:
-        """
-        Read .env file and return as dictionary
-        Handles RSA keys with escaped newlines (\n in the file)
-        
-        Returns:
-            Dictionary of environment variables
-        """
-        env_vars = {}
-        
-        if not os.path.exists(self.env_path):
-            return env_vars
-        
-        try:
-            with open(self.env_path, 'r', encoding='utf-8') as f:
-                for line in f:
-                    line = line.strip()
-                    # Skip empty lines and comments
-                    if not line or line.startswith('#'):
-                        continue
-                    
-                    if '=' in line:
-                        key, value = line.split('=', 1)
-                        key = key.strip()
-                        value = value.strip().strip('"').strip("'")
-                        
-                        # Convert escaped newlines (\n) to actual newlines
-                        value = value.replace('\\n', '\n')
-                        
-                        env_vars[key] = value
-        
-        except Exception as e:
-            print(f"Error reading .env file: {e}")
-        
-        return env_vars
-    
-    def write_env(self, env_vars: Dict[str, str]) -> bool:
-        """
-        Write environment variables to .env file
-        Escapes newlines as \n for multiline values like RSA keys
-        
-        Args:
-            env_vars: Dictionary of environment variables to write
-        
-        Returns:
-            True if successful, False otherwise
-        """
-        try:
-            # Ensure directory exists
-            os.makedirs(os.path.dirname(self.env_path) or '.', exist_ok=True)
-            
-            with open(self.env_path, 'w', encoding='utf-8') as f:
-                for key, value in env_vars.items():
-                    # Escape newlines as \n for multiline values
-                    value_str = str(value).replace('\n', '\\n')
-                    
-                    # Quote values if they contain spaces or special characters
-                    if ' ' in value_str or '\\n' in value_str:
-                        f.write(f'{key}="{value_str}"\n')
-                    else:
-                        f.write(f'{key}={value_str}\n')
-            
-            return True
-        
-        except Exception as e:
-            print(f"Error writing to .env file: {e}")
-            return False
-    
-    def get_setting(self, key: str, default: str = "") -> str:
-        """
-        Get a specific environment variable
-        
-        Args:
-            key: Environment variable key
-            default: Default value if key not found
-        
-        Returns:
-            Environment variable value or default
-        """
-        env_vars = self.read_env()
-        return env_vars.get(key, default)
-    
-    def set_setting(self, key: str, value: str) -> bool:
-        """
-        Set a specific environment variable
-        
-        Args:
-            key: Environment variable key
-            value: Environment variable value
-        
-        Returns:
-            True if successful, False otherwise
-        """
-        env_vars = self.read_env()
-        env_vars[key] = str(value)
-        return self.write_env(env_vars)
-    
-    def get_github_credentials(self) -> Dict[str, str]:
-        """
-        Get all GitHub-related credentials from .env
-        
-        Returns:
-            Dictionary with GitHub settings
-        """
-        env_vars = self.read_env()
-        return {
-            'github_app_id': env_vars.get('GITHUB_APP_ID', ''),
-            'github_app_name': env_vars.get('GITHUB_APP_NAME', ''),
-            'github_secret_key': env_vars.get('GITHUB_SECRET_KEY', ''),
-            'ngrok_oauth_token': env_vars.get('NGROK_OAUTH_TOKEN', ''),
-            'github_webhook_secret': env_vars.get('GITHUB_WEBHOOK_SECRET', '')
-        }
+    """Manages the .env file."""
 
-    def get_snyk_token(self) -> str:
-        """Get Snyk API token from .env"""
-        env_vars = self.read_env()
-        return env_vars.get('SNYK_TOKEN', '')
-    
-    def save_setting(self, key: str, value: str) -> bool:
+    def __init__(self, env_path: Optional[str] = None):
+        self.env_path = env_path or ENV_PATH
+        self._lock = threading.RLock()
+        self._cache: Dict[str, str] = {}
+        self._cache_key = None
+
+    @staticmethod
+    def _parse_value(raw: str) -> str:
+        value = raw.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in '"\'':
+            value = value[1:-1]
+        return value.replace('\\n', '\n')
+
+    @staticmethod
+    def _parse_line(line: str):
+        stripped = line.strip()
+        if not stripped or stripped.startswith('#') or '=' not in stripped:
+            return None
+        key, value = stripped.split('=', 1)
+        key = key.strip()
+        if key.startswith('export '):
+            key = key[7:].strip()
+        return (key, value) if _KEY_RE.match(key) else None
+
+    @staticmethod
+    def _format(key: str, value: str) -> str:
+        if not _KEY_RE.match(key):
+            raise ValueError('Invalid setting name')
+        value = str(value).replace('\r\n', '\n')
+        if _FORBIDDEN_RE.search(value):
+            raise ValueError(f'{key} contains control characters')
+        escaped = value.replace('\n', '\\n')
+        if re.search(r'[\s#"\']', escaped) or '\\n' in escaped:
+            return f'{key}="{escaped}"\n'
+        return f'{key}={escaped}\n'
+
+    def read_env(self) -> Dict[str, str]:
+        """Return the .env contents as a dictionary."""
+        with self._lock:
+            try:
+                stat = os.stat(self.env_path)
+            except FileNotFoundError:
+                self._cache, self._cache_key = {}, None
+                return {}
+            key = (stat.st_mtime_ns, stat.st_size, stat.st_ino)
+            if key != self._cache_key:
+                values = {}
+                with open(self.env_path, 'r', encoding='utf-8') as f:
+                    for line in f:
+                        parsed = self._parse_line(line)
+                        if parsed:
+                            values[parsed[0]] = self._parse_value(parsed[1])
+                self._cache, self._cache_key = values, key
+            return dict(self._cache)
+
+    def update(self, changes: Dict[str, str]) -> None:
+        """Set several values, keeping comments, order and other settings.
+
+        The file is replaced atomically and is only readable by its owner.
         """
-        Save a single setting to .env file
-        
-        Args:
-            key: Environment variable key
-            value: Environment variable value
-        
-        Returns:
-            True if successful, False otherwise
-        """
-        env_vars = self.read_env()
-        env_vars[key] = str(value)
-        return self.write_env(env_vars)
-    
-    def save_github_credentials(self, 
-                               app_id: str = '',
-                               app_name: str = '',
-                               secret_key: str = '',
-                               oauth_token: str = '',
-                               webhook_secret: str = '') -> bool:
-        """
-        Save GitHub-related credentials to .env
-        
-        Args:
-            app_id: GitHub App ID
-            app_name: GitHub App Name
-            secret_key: GitHub Secret Key
-            oauth_token: ngrok OAuth Token
-            webhook_secret: GitHub Webhook Secret for signature verification
-        
-        Returns:
-            True if successful, False otherwise
-        """
-        env_vars = self.read_env()
-        
-        # Only update if values provided
-        if app_id:
-            env_vars['GITHUB_APP_ID'] = str(app_id).strip()
-        if app_name:
-            env_vars['GITHUB_APP_NAME'] = str(app_name).strip()
-        if secret_key:
-            env_vars['GITHUB_SECRET_KEY'] = str(secret_key).strip()
-        if oauth_token:
-            env_vars['NGROK_OAUTH_TOKEN'] = str(oauth_token).strip()
-        if webhook_secret:
-            env_vars['GITHUB_WEBHOOK_SECRET'] = str(webhook_secret).strip()
-        
-        return self.write_env(env_vars)
+        rendered = {k: self._format(k, v) for k, v in changes.items()}
+        with self._lock:
+            lines = []
+            if os.path.exists(self.env_path):
+                with open(self.env_path, 'r', encoding='utf-8') as f:
+                    lines = f.readlines()
+            out, written = [], set()
+            for line in lines:
+                parsed = self._parse_line(line)
+                if parsed and parsed[0] in rendered:
+                    if parsed[0] not in written:
+                        out.append(rendered[parsed[0]])
+                        written.add(parsed[0])
+                    continue
+                out.append(line if line.endswith('\n') else line + '\n')
+            out.extend(text for k, text in rendered.items() if k not in written)
+
+            directory = os.path.dirname(self.env_path)
+            os.makedirs(directory, exist_ok=True)
+            fd, tmp_path = tempfile.mkstemp(prefix='.env.', dir=directory)
+            try:
+                with os.fdopen(fd, 'w', encoding='utf-8') as f:
+                    f.writelines(out)
+                os.replace(tmp_path, self.env_path)
+            except BaseException:
+                if os.path.exists(tmp_path):
+                    os.unlink(tmp_path)
+                raise
+            self._cache_key = None
+
+    def harden_permissions(self) -> None:
+        """Restrict an existing .env to its owner."""
+        try:
+            if os.path.exists(self.env_path):
+                os.chmod(self.env_path, 0o600)
+        except OSError as e:
+            logger.warning('Could not restrict permissions on .env: %s', e)
+
+    def get_setting(self, key: str, default: str = '') -> str:
+        """Value from .env, falling back to the process environment."""
+        return self.read_env().get(key) or os.environ.get(key) or default
+
+    def get_bool(self, key: str, default: bool = False) -> bool:
+        value = self.get_setting(key)
+        if not value:
+            return default
+        return value.strip().lower() in ('1', 'true', 'yes', 'on')
+
+    def get_int(self, key: str, default: int, minimum: int, maximum: int) -> int:
+        try:
+            value = int(self.get_setting(key) or default)
+        except ValueError:
+            return default
+        return max(minimum, min(maximum, value))
+
+    def save_setting(self, key: str, value: str) -> None:
+        self.update({key: value})
 
 
 # Global instance

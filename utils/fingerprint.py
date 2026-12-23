@@ -1,59 +1,39 @@
+"""
+Finding fingerprints, used to recognise a finding again in later scans.
+
+A fingerprint covers the repository, tool, rule, file and matched code. The
+repository is included so that accepting a false positive in one repository
+never hides the same finding in another.
+"""
+
 import hashlib
-
-def generate_fingerprint(tool_name, rule_id, file_path, code_line):
-    """
-    Generate a stable SHA256 fingerprint for a finding.
-    
-    This fingerprint survives line shifts, commit changes, PR rebases,
-    and repository evolution because it's based on:
-    - tool name (opengrep/trufflehog/trivy)
-    - rule/detector ID
-    - relative file path
-    - actual matched code line content
-    
-    Args:
-        tool_name: Source tool name (e.g., 'opengrep', 'trufflehog')
-        rule_id: Rule/detector ID or finding type
-        file_path: Relative file path
-        code_line: The raw code line that matched
-    
-    Returns:
-        SHA256 hex digest string
-    """
-    raw = f"{tool_name}::{rule_id}::{file_path}::{code_line}"
-    return hashlib.sha256(raw.encode('utf-8')).hexdigest()
+import hmac
 
 
-def fp_fingerprint_from_finding(finding, source=None):
-    """
-    Generate fingerprint from a merged finding dict.
-    
-    The finding dict has the structure from merge_findings():
-    {
-        'id': str,
-        'file': path,
-        'line': line_number,
-        'type': issue_type,
-        'title': ...,
-        'message': ...,
-        'severity': ...,
-        'sources': ['opengrep', ...],
-        'details': {...}
-    }
-    
-    Args:
-        finding: Finding dict from merged.json
-        source: Force a specific source tool. If None, uses finding['sources'][0]
-    
-    Returns:
-        SHA256 hex digest string
-    """
-    src = source or (finding.get('sources', ['unknown'])[0] if finding.get('sources') else 'unknown')
-    rule_id = finding.get('type', 'unknown')
-    file_path = finding.get('file', 'unknown')
-    code_line = str(finding.get('line', '0'))
-    
-    # Use first line of message as additional signal for the fingerprint
-    msg = (finding.get('message', '') or '')[:100]
-    raw = f"{src}::{rule_id}::{file_path}::{code_line}::{msg}"
-    return hashlib.sha256(raw.encode('utf-8')).hexdigest()
+def _digest(*parts):
+    raw = '\x1f'.join(str(p) for p in parts)
+    return hashlib.sha256(raw.encode('utf-8', 'replace')).hexdigest()
+
+
+def make_fingerprint(repo, tool, rule, file, evidence):
+    return _digest('v2', repo.lower(), tool, rule, file, evidence)
+
+
+def secret_evidence(secret, key):
+    """Keyed hash, so a stored fingerprint cannot be used to guess a secret."""
+    return hmac.new(key.encode(), secret.encode('utf-8', 'replace'), hashlib.sha256).hexdigest()
+
+
+def legacy_fingerprint(finding):
+    """Fingerprint used by earlier versions. It did not cover the repository."""
+    source = (finding.get('sources') or ['unknown'])[0]
+    raw = '::'.join([
+        source, finding.get('type', 'unknown'), finding.get('file', 'unknown'),
+        str(finding.get('line', '0')), (finding.get('message') or '')[:100],
+    ])
+    return hashlib.sha256(raw.encode('utf-8', 'replace')).hexdigest()
+
+
+def finding_fingerprint(finding, repo):
+    """Fingerprint of a stored finding, including those from older scans."""
+    return finding.get('fingerprint') or _digest('v2-legacy', repo.lower(), legacy_fingerprint(finding))

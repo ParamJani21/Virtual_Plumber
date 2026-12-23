@@ -1,38 +1,34 @@
-# Logs
+# Runtime data
 logs/
 *.log
-
-# Database
 *.db
-
-# Flask session
-flask_session/
-
-# Python cache
-__pycache__/
-*.pyc
-*.pyo
-
-# Backup files
-*.bak
-
-# Virtual environment
-venv/
+*.db-wal
+*.db-shm
+tmp/
+.scanner-home/
+rules/opengrep-rules/
 
 # Secrets
 .env
+.env.*
+!.env.example
 *.pem
 *.key
+initial-admin-password.txt
 
-# Temp files
-tmp/
+# Python
+__pycache__/
+*.pyc
+*.pyo
+venv/
+.pytest_cache/
 
-# OS junk
+# Leftovers of earlier versions
+flask_session/
+flask_session_data/
+.repos_cache.json
+
+# Backups and OS files
+*.bak
 .DS_Store
 Thumbs.db
-
-
-
-.repos_cache.json
-flask_session_data/
-AGENTS.md

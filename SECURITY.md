@@ -1,0 +1,37 @@
+# Security design
+
+## Access
+
+- Every route needs a session unless it is listed in `PUBLIC_ENDPOINTS` (`auth/decorators.py`). A new route is therefore private by default.
+- Sessions are checked against the database on each request. Signing out, disabling an account, changing a role or resetting a password takes effect immediately. Only a hash of the session token is stored.
+- Changes need a CSRF token tied to the session. The GitHub webhook is authenticated by its HMAC signature instead.
+- Accounts lock for 15 minutes after 5 failed logins, and each address is limited to 20 failures in 5 minutes. All failures return the same message.
+- Objects outside a user's scope are reported as not found.
+
+## Scanned code is untrusted
+
+- Tools run without a shell, with a minimal environment that holds none of the app's secrets.
+- Nothing from the repository is executed: git hooks, filters, submodules and symlinks are off, and no packages are installed. `SNYK_ALLOW_BUILD=true` lifts this for Snyk.
+- Scanner settings and ignore markers inside a repository are disregarded, so a pull request cannot hide its own findings.
+- Pull requests are scanned at the exact commit GitHub announced, including those from forks.
+- A scanner that is missing or fails makes the result incomplete, never clean.
+
+## Data
+
+- GitHub credentials are encrypted in the database. The key is in `.env`, which is readable only by its owner.
+- Secrets are write-only in the settings API. Found secrets are never stored or logged, only their location.
+- TruffleHog does not test found secrets against the services they belong to unless `TRUFFLEHOG_VERIFY=true`.
+- A strict Content Security Policy forbids inline and third-party scripts. The frontend never builds HTML from strings.
+
+## Known limits
+
+- Scanners run as the same system user as the app. A vulnerability in a scanner itself could expose the app's files. Use a dedicated machine, VM or container.
+- OpenGrep skips some folders by default, such as tests and vendored packages.
+- Anyone who can sign in sees the results of every connected repository.
+- There is no multi-factor authentication or single sign-on. Put an authenticating proxy in front if you need it.
+- Accounts can be locked on purpose by someone who knows a username.
+
+## Upgrading from an earlier version
+
+- Results from earlier versions can include `opengrep.json`, `truffle.json` and similar files in `logs/tool-output/`, and these can contain live secrets. The app no longer reads or serves them. Delete them, keeping `merged.json`.
+- The ngrok token, webhook secret and GitHub private key could be read by every signed-in user. Rotate them.
