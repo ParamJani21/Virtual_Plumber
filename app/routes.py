@@ -8,11 +8,12 @@ from flask import Blueprint, abort, current_app, g, jsonify, redirect, render_te
 from auth.decorators import require_admin, require_role
 from auth.utils import get_audit_log_users, get_audit_logs, log_audit_event
 from modules import settings
+from modules.access import can_see, visible_filter
 from modules.control_apis import ScanRejected, delete_scan, queue_scan
 from modules.fp_manager import pending_count
 from modules.history import get_scan_details, get_scan_history
 from modules.overview import get_overview_data
-from modules.pr_scan_handler import SCANNED_ACTIONS, handle_pull_request
+from modules.pr_scan_handler import SCANNED_ACTIONS, handle_pull_request, parse_pull_request
 from modules.ratelimit import RateLimiter
 from modules.repos import (
     GitHubError, find_repository, get_repositories, get_repository_branches, get_repository_stats,
@@ -20,7 +21,7 @@ from modules.repos import (
 from modules.scanners import find_tool, tool_availability
 from validators.input_validators import (
     InputError, bool_field, is_valid_branch, is_valid_owner, is_valid_repo, is_valid_scan_id,
-    is_valid_sha, require_object, scan_types_field, text_field,
+    require_object, scan_types_field, text_field,
 )
 
 bp = Blueprint('main', __name__)
@@ -71,15 +72,25 @@ def api_me():
 
 @bp.route('/api/overview')
 def api_overview():
-    return jsonify(get_overview_data())
+    return jsonify(get_overview_data(g.current_user))
 
 
 # ------------------------------------------------------------- Repositories
 
+def _visible_repositories(refresh=False):
+    visible = visible_filter(g.current_user)
+    return [r for r in get_repositories(refresh=refresh) if visible(r['full_name'])]
+
+
+def _repository(repo_id):
+    repo = find_repository(repo_id=repo_id)
+    return repo if repo and can_see(g.current_user, repo['full_name']) else None
+
+
 @bp.route('/api/repos')
 def api_repos():
     try:
-        repos = get_repositories(refresh=request.args.get('refresh') == '1')
+        repos = _visible_repositories(refresh=request.args.get('refresh') == '1')
     except GitHubError as e:
         return jsonify({'repos': [], 'stats': None, 'error': str(e)})
     return jsonify({'stats': get_repository_stats(repos), 'repos': repos, 'error': None})
@@ -89,7 +100,7 @@ def api_repos():
 @require_role('admin', 'operator')
 def api_branches(repo_id):
     try:
-        repo = find_repository(repo_id=repo_id)
+        repo = _repository(repo_id)
         if repo is None:
             return _error('Repository not found', 404)
         return jsonify({'branches': get_repository_branches(repo), 'default': repo['branch']})
@@ -107,7 +118,7 @@ def api_scan_repository():
         raise InputError('repo_id is required')
     try:
         # Names and URLs always come from GitHub, never from the client.
-        repo = find_repository(repo_id=repo_id)
+        repo = _repository(repo_id)
     except GitHubError as e:
         return _error(str(e), 502)
     if repo is None:
@@ -130,7 +141,7 @@ def api_scan_repository():
 def api_scan_all():
     scan_types = scan_types_field(require_object(request.get_json()))
     try:
-        repos = get_repositories()
+        repos = _visible_repositories()
     except GitHubError as e:
         return _error(str(e), 502)
     app = current_app._get_current_object()
@@ -150,12 +161,12 @@ def api_scan_all():
 
 @bp.route('/api/history')
 def api_history():
-    return jsonify({'scans': get_scan_history()})
+    return jsonify({'scans': get_scan_history(g.current_user)})
 
 
 @bp.route('/api/history/<scan_id>')
 def api_scan_details(scan_id):
-    details = get_scan_details(scan_id)
+    details = get_scan_details(scan_id, g.current_user)
     return jsonify(details) if details else _error('Scan not found', 404)
 
 
@@ -175,7 +186,7 @@ def api_delete_history():
 
 @bp.route('/api/export-report')
 def api_export_report():
-    details = get_scan_details(request.args.get('scan_id', ''))
+    details = get_scan_details(request.args.get('scan_id', ''), g.current_user)
     if details is None:
         return _error('Scan not found', 404)
     wanted = [c for c in request.args.get('categories', '').split(',') if c in CATEGORIES] or list(CATEGORIES)
@@ -227,7 +238,6 @@ def api_save_github():
         app_id=text_field(data, 'github_app_id', 64),
         app_name=text_field(data, 'github_app_name', 100),
         private_key=text_field(data, 'github_private_key', 20000, multiline=True),
-        ngrok_token=text_field(data, 'ngrok_token', 512),
         webhook_secret=text_field(data, 'webhook_secret', 512),
         snyk_token=text_field(data, 'snyk_token', 512),
     )
@@ -243,18 +253,11 @@ def api_save_pr_policy():
     data = require_object(request.get_json())
     old = settings.get_pr_policy()
     settings.save_pr_policy(bool_field(data, 'pr_scan_enabled'), bool_field(data, 'pr_block_enabled'),
-                            text_field(data, 'pr_block_severity', 20, required=True).upper())
+                            text_field(data, 'pr_block_severity', 20, required=True).upper(),
+                            bool_field(data, 'pr_new_only'))
     log_audit_event(action='PR_SETTINGS_UPDATED', resource_type='settings',
                     old_value=old, new_value=settings.get_pr_policy())
     return jsonify({'status': 'success', 'message': 'Pull request policy saved'})
-
-
-@bp.route('/api/settings/ngrok', methods=['POST'])
-@require_admin
-def api_save_ngrok():
-    subdomain = settings.save_ngrok_subdomain(text_field(require_object(request.get_json()), 'subdomain', 63))
-    log_audit_event(action='NGROK_SETTINGS_UPDATED', resource_type='settings', new_value={'subdomain': subdomain})
-    return jsonify({'status': 'success', 'message': 'Saved. Restart the application to apply it.'})
 
 
 # ------------------------------------------------------------------ Webhook
@@ -280,14 +283,12 @@ def github_webhook():
         return jsonify({'status': 'success', 'message': 'Event ignored' if event != 'ping' else 'pong'})
 
     try:
-        repository, pull = payload['repository'], payload['pull_request']
+        repository = payload['repository']
         repo = {'id': repository['id'], 'name': repository['name'], 'owner': repository['owner']['login']}
-        pr = {'number': pull['number'], 'title': str(pull.get('title') or ''),
-              'sha': pull['head']['sha'], 'branch': pull['head']['ref']}
     except (KeyError, TypeError):
         return _error('Malformed event')
-    if not (is_valid_owner(repo['owner']) and is_valid_repo(repo['name']) and is_valid_sha(pr['sha'])
-            and is_valid_branch(pr['branch']) and type(pr['number']) is int and pr['number'] > 0):
+    pr = parse_pull_request(payload.get('pull_request'))
+    if pr is None or not is_valid_owner(repo['owner']) or not is_valid_repo(repo['name']):
         return _error('Malformed event')
     try:
         scan_id = handle_pull_request(repo, pr, payload['action'])

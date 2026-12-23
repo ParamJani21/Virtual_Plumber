@@ -13,8 +13,8 @@ def _day(scan):
         return None
 
 
-def get_overview_data(days=14):
-    scans = get_scan_history()
+def get_overview_data(user, days=14):
+    scans = get_scan_history(user)
     completed = [s for s in scans if s['scan_status'] == 'completed']
 
     # Current exposure: the latest scan of each branch, pull requests excluded.

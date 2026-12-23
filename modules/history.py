@@ -7,6 +7,7 @@ import threading
 
 from models.database import ScanHistory
 from modules import paths
+from modules.access import can_see, visible_filter
 from modules.findings import SEVERITIES, normalize_severity
 from modules.fp_manager import (
     apply_suppressions, is_suppressed, load_suppressions, request_states,
@@ -80,8 +81,12 @@ def _summarise(scan_id, mtime):
     return result
 
 
-def get_scan_history():
-    """All scans, newest first. Accepted false positives are not counted."""
+def get_scan_history(user=None):
+    """Scans the user may see (all without a user), newest first.
+
+    Accepted false positives are not counted.
+    """
+    visible = visible_filter(user) if user else lambda repository: True
     suppressions = load_suppressions()
     scans, seen = [], set()
     if os.path.isdir(paths.SCANS_DIR):
@@ -96,13 +101,15 @@ def get_scan_history():
             if summary is None:
                 continue
             _, entry, marks = summary
+            seen.add(item.name)
+            if not visible(entry['repository']):
+                continue
             severity, suppressed = dict.fromkeys(SEVERITIES, 0), 0
             for fingerprint, old, level in marks:
                 if is_suppressed(suppressions, entry['repository'], fingerprint, old):
                     suppressed += 1
                 else:
                     severity[level] += 1
-            seen.add(item.name)
             scans.append({**entry, 'severity': severity, 'suppressed': suppressed,
                           'total_findings': sum(severity.values())})
     with _cache_lock:
@@ -110,7 +117,7 @@ def get_scan_history():
             del _cache[stale]
 
     for row in ScanHistory.query.filter(ScanHistory.scan_status != 'completed'):
-        if row.scan_id in seen:
+        if row.scan_id in seen or not visible(_repository(row.repo_owner, row.repo_name)):
             continue
         details = row.to_dict()
         scans.append({
@@ -127,20 +134,23 @@ def get_scan_history():
     return scans
 
 
-def load_scan(scan_id):
-    """Stored result of a scan, or None."""
-    return _read(scan_id) if is_valid_scan_id(scan_id) else None
+def load_scan(scan_id, user):
+    """Stored result of a scan, or None if missing or not visible to the user."""
+    data = _read(scan_id) if is_valid_scan_id(scan_id) else None
+    if data is None or not can_see(user, _repository(data.get('repo_owner'), data.get('repo_name'))):
+        return None
+    return data
 
 
 # Fields sent to the browser. Raw scanner output, which older versions stored
 # next to these, can contain live credentials and is never served.
 _FINDING_FIELDS = ('id', 'file', 'line', 'type', 'title', 'message', 'severity', 'category', 'cwe',
-                   'sources', 'details', 'snippet', 'suppressed')
+                   'sources', 'details', 'snippet', 'suppressed', 'new')
 
 
-def get_scan_details(scan_id):
+def get_scan_details(scan_id, user):
     """A scan with its findings, ready for display, or None."""
-    data = load_scan(scan_id)
+    data = load_scan(scan_id, user)
     if data is None:
         return None
     repo = _repository(data.get('repo_owner'), data.get('repo_name'))
@@ -162,8 +172,8 @@ def get_scan_details(scan_id):
         'scan_id': scan_id, 'timestamp': data.get('timestamp'), 'repository': repo,
         'branch': data.get('repo_branch'), 'commit': data.get('commit'),
         'is_pr_scan': bool(data.get('is_pr_scan')), 'pr_number': data.get('pr_number'),
-        'pr_title': data.get('pr_title'), 'scan_types': data.get('scan_types') or [],
-        'tools': tools, 'incomplete': _incomplete(tools),
+        'pr_title': data.get('pr_title'), 'baseline': data.get('baseline'),
+        'scan_types': data.get('scan_types') or [], 'tools': tools, 'incomplete': _incomplete(tools),
         'severity': severity, 'categories': categories,
         'total_findings': sum(severity.values()),
         'suppressed': sum(1 for f in findings if f['suppressed']),

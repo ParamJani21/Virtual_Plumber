@@ -27,15 +27,17 @@ def post_pr_comment(owner, name, pr_number, body):
     return True
 
 
-def build_summary_comment(counts, tool_status, scan_id, sha, blocked=False):
+def build_summary_comment(counts, tool_status, scan_id, sha, blocked=False, existing=0, compared=False):
     lines = [f'## {markdown_safe(company_name())} security scan', '']
     if blocked:
         lines += ['**This pull request was closed because it exceeds the allowed severity threshold.**', '']
     if sum(counts.values()):
-        lines += ['| Severity | Findings |', '|:--|--:|']
+        lines += [f"| Severity | {'New findings' if compared else 'Findings'} |", '|:--|--:|']
         lines += [f'| {s.title()} | {counts[s]} |' for s in SEVERITIES if counts[s]]
     else:
-        lines.append('No security issues found.')
+        lines.append('No new security issues.' if compared and existing else 'No security issues found.')
+    if existing:
+        lines += ['', f'{existing} finding(s) were already in the target branch and do not count here.']
     not_run = [f'{tool} ({info["status"]})' for tool, info in tool_status.items()
                if info['status'] != 'completed']
     if not_run:

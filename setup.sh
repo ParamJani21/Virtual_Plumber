@@ -151,19 +151,6 @@ for tool in opengrep trivy trufflehog snyk; do
     fi
 done
 
-# Only needed for the webhook tunnel. ngrok publishes no fixed version or
-# checksum for this download, so it relies on HTTPS alone and is optional.
-if [ ! -x "$BIN/ngrok" ]; then
-    [ "$CPU" = x64 ] && NG=amd64 || NG=arm64
-    work=$(mktemp -d "$ROOT/.tools/ngrok.XXXXXX")
-    if curl -fsSL --proto '=https' --retry 3 --connect-timeout 20 -o "$work/ngrok.tgz" \
-        "https://bin.equinox.io/c/bNyj1mQVY4c/ngrok-v3-stable-linux-$NG.tgz" && tar -xzf "$work/ngrok.tgz" -C "$work" ngrok
-    then chmod 700 "$work/ngrok"; mv "$work/ngrok" "$BIN/ngrok"
-    fi
-    rm -rf "$work"
-fi
-[ -x "$BIN/ngrok" ] && say '    ngrok (optional): ready' || say '    ngrok (optional): not installed'
-
 say '==> OpenGrep rules'
 if [ -z "$(find $RULES -name '*.yaml' 2>/dev/null | head -n 1)" ]; then
     rm -rf "$RULES.new"
@@ -181,7 +168,7 @@ say '==> Vulnerability database'
 mkdir -p .scanner-home
 if [ -f .scanner-home/.cache/trivy/db/trivy.db ]; then
     say '    Ready (kept up to date by each scan)'
-elif [ -x "$BIN/trivy" ] && env -u XDG_CACHE_HOME HOME="$ROOT/.scanner-home" "$BIN/trivy" fs --download-db-only --quiet; then
+elif [ -x "$BIN/trivy" ] && env -u XDG_CACHE_HOME HOME="$ROOT/.scanner-home" "$BIN/trivy" fs --download-db-only --quiet --disable-telemetry --skip-version-check; then
     say '    Ready'
 else
     say '    Not downloaded, the first dependency scan will do it'

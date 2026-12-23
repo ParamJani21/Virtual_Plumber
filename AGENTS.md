@@ -37,7 +37,7 @@ API calls need a session cookie and, for changes, the `X-CSRF-Token` header (see
 
 ```
 ├── start.sh, setup.sh          # Install (pinned, checksummed tools in .tools/bin) and start
-├── run.py                      # Starts waitress, optional ngrok tunnel, update check
+├── run.py                      # Starts waitress, pull request watcher, update check
 ├── .env                        # Settings and secrets (see .env.example)
 ├── app/
 │   ├── __init__.py             # App factory, headers, DB upgrade, first admin
@@ -49,6 +49,8 @@ API calls need a session cookie and, for changes, the `X-CSRF-Token` header (see
 │   ├── decorators.py           # Default-deny access control, CSRF, require_role
 │   └── utils.py                # Sessions, audit log
 ├── modules/
+│   ├── access.py               # Which repositories a user may see
+│   ├── pr_watcher.py           # Finds pull requests by asking GitHub (outgoing only)
 │   ├── control_apis.py         # Scan queue and workflow
 │   ├── scanners.py             # Checkout and scanner execution (untrusted input!)
 │   ├── findings.py             # Merges scanner output, severities
@@ -100,14 +102,16 @@ A tool that is missing (`skipped`) or fails (`failed`) does not stop the others,
 
 ## PR Scanning (Automated)
 
-`opened`, `reopened` and `synchronize` events queue a scan of `refs/pull/N/head`, verified against the announced commit. Other events are ignored.
+`pr_watcher.py` asks GitHub for open pull requests every `PR_CHECK_SECONDS` and queues a scan of `refs/pull/N/head` for each new commit or target branch, verified against the announced commit. The app must keep working without any incoming connection. The webhook is optional.
+
+The merge base is scanned too, and `findings.mark_new()` sets `new` on what the pull request adds. Without a comparison every finding counts.
 
 | Status | When |
 |--------|------|
 | `pending` | Scan running |
-| `failure` | Critical or high findings |
+| `failure` | New critical or high findings |
 | `error` | Scan failed, or a scanner did not run |
-| `success` | Everything ran, nothing critical or high |
+| `success` | Everything ran, nothing new that is critical or high |
 
 Accepted false positives do not count. The PR comment lists counts only, never files or messages.
 
@@ -140,7 +144,7 @@ The app runs on Linux or inside WSL. Use `scanners.run_tool()` for every externa
 
 ## Data Structures
 
-`merged.json` holds `scan_id`, `timestamp`, `repo_owner`, `repo_name`, `repo_branch`, `commit`, `is_pr_scan`, `pr_number`, `scan_types`, `tools` (status per tool), `summary` and `findings`.
+`merged.json` holds `scan_id`, `timestamp`, `repo_owner`, `repo_name`, `repo_branch`, `commit`, `is_pr_scan`, `pr_number`, `baseline` (compared commit or null), `scan_types`, `tools` (status per tool), `summary` and `findings`.
 
 ```json
 {
@@ -167,7 +171,7 @@ sqlite3 virtual_plumber.db "SELECT scan_id, scan_status, summary FROM scan_histo
 ## Rules for Changes
 
 1. **New routes are private.** Add `require_role` where viewers must not go. Never add to `PUBLIC_ENDPOINTS` without a reason.
-2. **Check ownership, not just the role**, and answer 404 outside the user's scope.
+2. **Check ownership, not just the role**, and answer 404 outside the user's scope. Anything about a repository goes through `modules/access.py`.
 3. **Repository content is hostile**: names, files, PR titles and scanner output.
 4. **Frontend**: build elements with `h()`. No `innerHTML`, inline scripts, inline styles or `onclick` attributes, the CSP blocks them.
 5. **Never store or log a found secret** or a credential.
@@ -197,8 +201,8 @@ See `.env.example`. `COMPANY_NAME` sets the branding.
 | `/api/fp/requests/<id>/approve`, `/reject` | POST | Operator, admin |
 | `/api/fp/requests/<id>/revert` | POST | Admin |
 | `/api/activity`, `/api/activity/users` | GET | Admin |
-| `/api/settings`, `/github`, `/pr-scan`, `/ngrok` | GET, POST | Admin |
-| `/github/webhook` | POST | HMAC signature |
+| `/api/settings`, `/github`, `/pr-scan` | GET, POST | Admin |
+| `/github/webhook` | POST | HMAC signature, optional |
 
 ---
 
@@ -228,7 +232,7 @@ creator = db.relationship('User', remote_side='User.id', backref=db.backref('cre
 When a viewer submits a false positive request, it is routed based on who created them:
 
 1. **Viewer's FP** → Goes to **their parent operator** (the operator who created them via `created_by_id`)
-2. **If viewer has no parent operator** → Falls back to the first operator in the DB, then first admin
+2. **If viewer has no parent operator** → Falls back to the first active operator who can see the repository, then first admin
 3. **Operator's FP** → Goes directly to `PENDING_ADMIN` (skips operator review, as before)
 4. **Admin's FP** → Immediately `APPROVED_FP` (as before)
 
@@ -240,7 +244,7 @@ When a viewer submits a false positive request, it is routed based on who create
 - `app/user_routes.py:can_manage()` - who can edit or delete whom
 - `app/user_routes.py:ASSIGNABLE_ROLES` - who can assign which role
 
-Admins also review requests whose operator was deleted or demoted.
+Admins also review requests whose operator was deleted, disabled, demoted or can no longer see the repository.
 
 ---
 

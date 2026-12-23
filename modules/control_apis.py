@@ -19,8 +19,9 @@ from models.database import ScanHistory, db
 from modules import paths
 from modules.env_config import env_config
 from modules.github_status import set_commit_status
-from modules.findings import count_by_severity, merge_findings
-from modules.repos import GitHubError, get_repo_token
+from modules.findings import count_by_severity, mark_new, merge_findings
+from modules.repos import GitHubError, get_merge_base, get_repo_token
+from modules.settings import get_pr_policy
 from modules.scanners import SCANNERS, ScannerError, ScannerMissing, checkout, stop_all
 from validators.input_validators import (
     is_valid_branch, is_valid_owner, is_valid_repo, is_valid_scan_id, is_valid_sha,
@@ -64,12 +65,12 @@ def scan_directory(scan_id):
 
 
 def queue_scan(app, user_id, repo, branch, scan_types, pr=None):
-    """Create a scan and queue it. `pr` holds number, title and sha."""
+    """Create a scan and queue it. `pr` comes from parse_pull_request()."""
     if not is_valid_owner(repo['owner']) or not is_valid_repo(repo['name']):
         raise ScanRejected('Invalid repository')
     if not is_valid_branch(branch):
         raise ScanRejected('Invalid branch name')
-    if pr and not is_valid_sha(pr['sha']):
+    if pr and not (is_valid_sha(pr['sha']) and is_valid_sha(pr['base'])):
         raise ScanRejected('Invalid commit')
 
     active = ScanHistory.query.filter(ScanHistory.scan_status.in_(ACTIVE_STATES))
@@ -92,6 +93,7 @@ def queue_scan(app, user_id, repo, branch, scan_types, pr=None):
         pr_number=pr['number'] if pr else None,
         pr_title=pr['title'][:500] if pr else None,
         pr_head_ref=f"refs/pull/{pr['number']}/head" if pr else None,
+        pr_base_ref=pr['base_ref'] if pr else None,
         commit_sha=pr['sha'] if pr else None,
         scan_types=json.dumps(scan_types),
         scan_status='pending',
@@ -153,6 +155,46 @@ def _finish(scan_id, result, error):
     db.session.commit()
 
 
+def _run_scanners(scan_id, workdir, scan_types):
+    """Returns ({tool: raw findings}, {tool: state})."""
+    raw, tools = {}, {}
+    for scan_type in scan_types:
+        tool, runner = SCANNERS[scan_type]
+        try:
+            raw[tool] = runner(workdir)
+            tools[tool] = {'status': 'completed', 'findings': len(raw[tool])}
+        except ScannerMissing as e:
+            tools[tool] = {'status': 'skipped', 'findings': 0, 'error': str(e)}
+            logger.warning('%s: %s', scan_id, e)
+        except ScannerError as e:
+            tools[tool] = {'status': 'failed', 'findings': 0, 'error': str(e)}
+            logger.error('%s: %s', scan_id, e)
+        except Exception:
+            tools[tool] = {'status': 'failed', 'findings': 0, 'error': 'Unexpected error'}
+            logger.exception('%s: %s crashed', scan_id, tool)
+    return raw, tools
+
+
+def _compare_with_target(scan_id, owner, name, pr, scan_types, findings):
+    """Mark which findings the pull request adds. Returns the compared commit.
+
+    The commit it branched off is scanned with the same tools. If that is not
+    possible, or a tool fails there, its findings all count as new.
+    """
+    workdir = tempfile.mkdtemp(prefix='scan-', dir=paths.TMP_DIR)
+    try:
+        base = get_merge_base(owner, name, pr['base'], pr['sha'])
+        checkout(owner, name, base, get_repo_token(owner, name), workdir, expected_sha=base)
+        raw, _ = _run_scanners(f'{scan_id} (baseline)', workdir, scan_types)
+        mark_new(findings, merge_findings(f'{owner}/{name}', raw))
+        return base
+    except (ScannerError, GitHubError) as e:
+        logger.warning('%s: no comparison with the target branch: %s', scan_id, e)
+        return None
+    finally:
+        shutil.rmtree(workdir, ignore_errors=True)
+
+
 def run_scan(scan_id, owner, name, branch, scan_types, pr=None):
     """Scan one commit and store the result. Raises if nothing could be scanned."""
     final_dir = scan_directory(scan_id)
@@ -163,25 +205,14 @@ def run_scan(scan_id, owner, name, branch, scan_types, pr=None):
         sha = checkout(owner, name, ref, get_repo_token(owner, name), workdir,
                        expected_sha=pr['sha'] if pr else None)
 
-        raw, tools = {}, {}
-        for scan_type in scan_types:
-            tool, runner = SCANNERS[scan_type]
-            try:
-                raw[tool] = runner(workdir)
-                tools[tool] = {'status': 'completed', 'findings': len(raw[tool])}
-            except ScannerMissing as e:
-                tools[tool] = {'status': 'skipped', 'findings': 0, 'error': str(e)}
-                logger.warning('%s: %s', scan_id, e)
-            except ScannerError as e:
-                tools[tool] = {'status': 'failed', 'findings': 0, 'error': str(e)}
-                logger.error('%s: %s', scan_id, e)
-            except Exception:
-                tools[tool] = {'status': 'failed', 'findings': 0, 'error': 'Unexpected error'}
-                logger.exception('%s: %s crashed', scan_id, tool)
+        raw, tools = _run_scanners(scan_id, workdir, scan_types)
         if not raw:
             raise ScannerError('No scanner could run: ' + '; '.join(t['error'] for t in tools.values()))
 
         findings = merge_findings(f'{owner}/{name}', raw)
+        baseline = None
+        if pr and findings and get_pr_policy()['pr_new_only']:
+            baseline = _compare_with_target(scan_id, owner, name, pr, scan_types, findings)
         categories = {'secrets': 0, 'code': 0, 'dependencies': 0}
         for finding in findings:
             categories[finding['category']] += 1
@@ -198,6 +229,7 @@ def run_scan(scan_id, owner, name, branch, scan_types, pr=None):
             'pr_title': pr['title'] if pr else None,
             'scan_types': scan_types,
             'tools': tools,
+            'baseline': baseline,
             'summary': {
                 'total_unique': len(findings),
                 'by_severity': count_by_severity(findings),

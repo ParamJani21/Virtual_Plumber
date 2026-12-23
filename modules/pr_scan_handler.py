@@ -14,16 +14,30 @@ from modules.pr_comment import build_summary_comment, post_pr_comment
 from modules.repos import GitHubError, repo_request
 from modules.scanners import snyk_token
 from modules.settings import get_pr_policy
+from validators.input_validators import is_valid_branch, is_valid_sha
 
 logger = logging.getLogger(__name__)
 
 SCANNED_ACTIONS = ('opened', 'reopened', 'synchronize')
 
 
+def parse_pull_request(data):
+    """Validated fields of a GitHub pull request object, or None."""
+    try:
+        pr = {'number': data['number'], 'title': str(data.get('title') or ''), 'sha': data['head']['sha'],
+              'branch': data['head']['ref'], 'base': data['base']['sha'],
+              'base_ref': data['base']['ref']}
+    except (KeyError, TypeError, AttributeError):
+        return None
+    valid = (is_valid_sha(pr['sha']) and is_valid_sha(pr['base']) and is_valid_branch(pr['branch'])
+             and is_valid_branch(pr['base_ref']) and type(pr['number']) is int and pr['number'] > 0)
+    return pr if valid else None
+
+
 def handle_pull_request(repo, pr, action):
     """Queue a scan for a pull request event. Returns the scan id or None."""
     label = f"{repo['owner']}/{repo['name']}#{pr['number']}"
-    log_audit_event(action='PR_WEBHOOK_RECEIVED', resource_type='pull_request', resource_id=label,
+    log_audit_event(action='PR_DETECTED', resource_type='pull_request', resource_id=label,
                     new_value={'action': action, 'pr_title': pr['title'][:200]})
     if not get_pr_policy()['pr_scan_enabled']:
         logger.info('Pull request scans are disabled, ignoring %s', label)
@@ -33,7 +47,8 @@ def handle_pull_request(repo, pr, action):
     pending = ScanHistory.query.filter(
         ScanHistory.scan_status.in_(ACTIVE_STATES), ScanHistory.is_pr_scan.is_(True),
         ScanHistory.repo_owner == repo['owner'], ScanHistory.repo_name == repo['name'],
-        ScanHistory.pr_number == pr['number'], ScanHistory.commit_sha == pr['sha']).first()
+        ScanHistory.pr_number == pr['number'], ScanHistory.commit_sha == pr['sha'],
+        ScanHistory.pr_base_ref == pr['base_ref']).first()
     if pending:
         return pending.scan_id
 
@@ -68,12 +83,18 @@ def report_pr_result(scan_id, pr, result, error):
     if scan is None:
         return
     owner, name, number = scan.repo_owner, scan.repo_name, pr['number']
+    if ScanHistory.query.filter(
+            ScanHistory.id > scan.id, ScanHistory.repo_owner == owner, ScanHistory.repo_name == name,
+            ScanHistory.pr_number == number, ScanHistory.commit_sha == pr['sha']).first():
+        return  # a newer scan, for example for another target branch, decides
     if result is None:
         set_commit_status(owner, name, pr['sha'], 'error', f'scan failed ({error})')
         return
 
     findings = apply_suppressions(result['findings'], f'{owner}/{name}')
-    counts = count_by_severity(findings)
+    # Only what the pull request adds decides its fate, when that is known.
+    counts = count_by_severity([f for f in findings if f.get('new', True)])
+    existing = sum(1 for f in findings if not f.get('new', True) and not f['suppressed'])
     state, description = decide(counts, result['tools'])
     set_commit_status(owner, name, pr['sha'], state, description)
 
@@ -91,4 +112,5 @@ def report_pr_result(scan_id, pr, result, error):
                         status='success' if blocked else 'failure',
                         new_value={'scan_id': scan_id, 'counts': counts})
     post_pr_comment(owner, name, number,
-                    build_summary_comment(counts, result['tools'], scan_id, pr['sha'], blocked))
+                    build_summary_comment(counts, result['tools'], scan_id, pr['sha'], blocked,
+                                          existing=existing, compared=bool(result.get('baseline'))))

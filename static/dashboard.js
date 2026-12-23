@@ -170,13 +170,13 @@ async function repositories(refresh) {
       h('td', {}, h('span', { class: `tag ${REPO_STATUS[r.status][1]}` }, REPO_STATUS[r.status][0])),
       h('td', { class: 'nowrap muted' }, formatDate(r.last_scan)),
       h('td', { class: 'right' }, canScan && h('button', { class: 'btn btn-small', type: 'button', onclick: () => scanDialog(r) }, 'Scan')))))
-      : emptyState(repos.length ? 'No matching repositories' : 'No repositories', repos.length ? 'Change the filters to see more.' : 'Install the GitHub App on the repositories you want to scan.'));
+      : emptyState(repos.length ? 'No matching repositories' : 'No repositories', repos.length ? 'Change the filters to see more.' : role === 'admin' ? 'Install the GitHub App on the repositories you want to scan.' : 'Ask an administrator for access to the repositories you need.'));
   };
   search.addEventListener('input', draw);
   status.addEventListener('change', draw);
   draw();
   return h('div', {},
-    pageHead('Repositories', stats ? `${stats.total} available through the GitHub App` : 'Repositories available through the GitHub App',
+    pageHead('Repositories', stats ? `${stats.total} available to you` : 'Repositories available through the GitHub App',
       h('button', { class: 'btn', type: 'button', onclick: () => show(true) }, 'Refresh'),
       canScan && h('button', { class: 'btn btn-primary', type: 'button', disabled: !repos.length, onclick: () => scanAllDialog(repos.length) }, 'Scan all')),
     error ? h('div', { class: 'notice' }, error, role === 'admin' && [' · ', h('a', { href: '#settings' }, 'Open settings')])
@@ -299,8 +299,36 @@ async function fpDialog(id) {
 
 // ------------------------------------------------------------------- Users
 
-function userDialog(roles, user) {
+// Repositories a user may see. Returns the form part and a reader for its value.
+function accessFields(user, available, canGrantAll) {
+  const current = new Set((user && user.repositories) || []);
+  const all = !!(user && user.all_repositories);
+  const names = [...new Set([...available, ...current])].sort();
+  const boxes = names.map(name => h('input', { type: 'checkbox', checked: current.has(name) }));
+  const rows = names.map((name, i) => h('label', { class: 'check break' }, boxes[i], h('span', {}, name)));
+  const search = h('input', { type: 'search', placeholder: 'Search repositories', 'aria-label': 'Search repositories' });
+  search.addEventListener('input', () => rows.forEach((row, i) => { row.hidden = !names[i].includes(search.value.toLowerCase()); }));
+  const list = h('div', { class: 'pick-list' }, names.length ? rows : h('p', { class: 'muted' }, 'No repositories available yet.'));
+  const mode = select('access', [['some', 'Selected repositories'], ['all', 'All repositories, including future ones']], all ? 'all' : 'some',
+    { disabled: !canGrantAll });
+  const picker = h('div', { class: 'form' }, names.length > 8 && search, list);
+  const sync = () => { picker.hidden = mode.value === 'all'; };
+  mode.addEventListener('change', sync);
+  sync();
+  return {
+    element: h('div', { class: 'form' }, field('Repository access', mode, 'Scans, reports and false positives of other repositories stay hidden.'), picker),
+    value: () => ({ all_repositories: mode.value === 'all', repositories: names.filter((_, i) => boxes[i].checked) }),
+  };
+}
+
+function userDialog(data, available, user) {
   const v = user || {};
+  const roles = data.assignable_roles;
+  const access = accessFields(user, available, data.can_grant_all);
+  const roleSelect = select('role', roles.map(r => [r, titleCase(r)]), v.role || roles[0]);
+  const sync = () => { access.element.hidden = roleSelect.value === 'admin'; };
+  roleSelect.addEventListener('change', sync);
+  sync();
   openDialog({
     title: user ? `Edit ${user.username}` : 'Add user', submit: user ? 'Save' : 'Add user',
     body: h('div', { class: 'form' },
@@ -309,7 +337,8 @@ function userDialog(roles, user) {
         field('Full name', h('input', { name: 'full_name', maxlength: '255', value: v.full_name || '' })),
         field('Department', h('input', { name: 'department', maxlength: '255', value: v.department || '' }))),
       field('Email', h('input', { name: 'email', type: 'email', maxlength: '254', value: v.email || '' })),
-      !v.is_self && field('Role', select('role', roles.map(r => [r, titleCase(r)]), v.role || roles[0]), 'Viewers see results. Operators also scan and review. Admins manage everything.'),
+      !v.is_self && field('Role', roleSelect, 'Viewers see results. Operators also scan and review. Admins see and manage everything.'),
+      !v.is_self && access.element,
       !v.is_self && field(user ? 'New password (leave empty to keep the current one)' : 'One-time password',
         h('input', { name: 'password', type: 'password', required: !user, maxlength: '72', autocomplete: 'new-password' }),
         'At least 12 characters with upper and lower case, a number and a special character. It must be changed at the next sign-in.'),
@@ -317,6 +346,8 @@ function userDialog(roles, user) {
     onSubmit: async form => {
       const body = Object.fromEntries(form);
       if (user && !user.is_self) body.active = form.has('active');
+      delete body.access;
+      if (!v.is_self) Object.assign(body, access.value());
       if (!body.password) delete body.password;
       const result = await api('/api/users' + (user ? `/${user.id}` : ''), { method: user ? 'PUT' : 'POST', body });
       toast(result.message);
@@ -326,18 +357,20 @@ function userDialog(roles, user) {
 }
 
 async function users() {
-  const data = await api('/api/users');
-  const roles = data.assignable_roles;
+  const [data, repos] = await Promise.all([api('/api/users'), api('/api/repos')]);
+  const available = (repos.repos || []).map(r => r.full_name.toLowerCase());
+  const reach = u => u.role === 'admin' || u.all_repositories ? 'All' : u.repositories ? String(u.repositories.length) : '–';
   return h('div', {},
     pageHead('Users', role === 'admin' ? 'Everyone with access to this dashboard' : 'Administrators and the viewers you created',
-      h('button', { class: 'btn btn-primary', type: 'button', onclick: () => userDialog(roles) }, 'Add user')),
-    panel(null, table(['User', 'Role', 'Department', 'Created by', 'Last sign-in', ''], data.users.map(u => h('tr', {},
+      h('button', { class: 'btn btn-primary', type: 'button', onclick: () => userDialog(data, available) }, 'Add user')),
+    panel(null, table(['User', 'Role', 'Repositories', 'Department', 'Created by', 'Last sign-in', ''], data.users.map(u => h('tr', {},
       h('td', { class: 'break' }, h('strong', {}, u.username), u.is_self && ' (you)', h('div', { class: 'muted small' }, [u.full_name, u.email].filter(Boolean).join(' · '))),
       h('td', {}, titleCase(u.role), u.status === 'disabled' && [' ', h('span', { class: 'tag tag-bad' }, 'Disabled')]),
+      h('td', {}, reach(u)),
       h('td', { class: 'break' }, u.department || '–'), h('td', { class: 'break' }, u.created_by || '–'),
       h('td', { class: 'nowrap muted' }, formatDate(u.last_login)),
       h('td', { class: 'right' }, u.can_manage && h('div', { class: 'actions' },
-        h('button', { class: 'btn btn-small', type: 'button', onclick: () => userDialog(roles, u) }, 'Edit'),
+        h('button', { class: 'btn btn-small', type: 'button', onclick: () => userDialog(data, available, u) }, 'Edit'),
         !u.is_self && h('button', { class: 'btn btn-small btn-danger', type: 'button', onclick: () => openDialog({
           title: `Delete ${u.username}?`, submit: 'Delete user', danger: true,
           body: h('p', {}, 'The user is signed out and loses access. Their scans and activity are kept.'),
@@ -402,17 +435,15 @@ async function settings() {
           field('App name', h('input', { name: 'github_app_name', value: s.github_app_name, maxlength: '100' }))),
         field('Private key', h('textarea', { name: 'github_private_key', class: 'mono', autocomplete: 'off', spellcheck: 'false', placeholder: 'Contents of the .pem file' }), secret(s.private_key_set)),
         h('div', { class: 'form-grid' },
-          field('Webhook secret', h('input', { name: 'webhook_secret', type: 'password', autocomplete: 'new-password' }), secret(s.webhook_secret_set)),
-          field('ngrok token', h('input', { name: 'ngrok_token', type: 'password', autocomplete: 'new-password' }), secret(s.ngrok_token_set))),
+          field('Webhook secret (optional)', h('input', { name: 'webhook_secret', type: 'password', autocomplete: 'new-password' }),
+            s.webhook_secret_set ? 'Saved. Leave empty to keep it.' : 'Not needed on a private network.')),
       ], form => post('/api/settings/github', Object.fromEntries(form))),
       settingsForm('Pull requests', 'Save policy', [
-        checkbox('scan', 'Scan pull requests automatically', 'When they are opened or updated', { checked: s.pr_scan_enabled }),
+        checkbox('scan', 'Scan pull requests automatically', 'GitHub is asked for new and updated ones, every 2 minutes by default. Nothing has to reach this server from the internet.', { checked: s.pr_scan_enabled }),
+        checkbox('new_only', 'Count only findings the pull request adds', 'Problems that were already in the target branch are listed but do not fail the check', { checked: s.pr_new_only }),
         checkbox('block', 'Close pull requests that exceed the threshold', 'They can be reopened after the findings are fixed', { checked: s.pr_block_enabled }),
         field('Threshold', select('severity', SEVERITIES.map(x => [x, x === 'CRITICAL' ? 'Critical' : `${titleCase(x)} or higher`]), s.pr_block_severity)),
-      ], form => post('/api/settings/pr-scan', { pr_scan_enabled: form.has('scan'), pr_block_enabled: form.has('block'), pr_block_severity: form.get('severity') })),
-      settingsForm('Webhook address', 'Save subdomain', [
-        field('ngrok subdomain', h('input', { name: 'subdomain', value: s.ngrok_subdomain, maxlength: '63', placeholder: 'my-company-security' }), 'Without ".ngrok-free.dev". Used after a restart.'),
-      ], form => post('/api/settings/ngrok', { subdomain: form.get('subdomain') })),
+      ], form => post('/api/settings/pr-scan', { pr_scan_enabled: form.has('scan'), pr_new_only: form.has('new_only'), pr_block_enabled: form.has('block'), pr_block_severity: form.get('severity') })),
       panel('Scanners', table(['Scanner', 'State'], Object.entries(s.tools).map(([tool, ready]) => h('tr', {}, h('td', {}, TOOL_NAMES[tool]),
         h('td', {}, h('span', { class: ready ? 'tag tag-ok' : 'tag' }, ready ? 'Ready' : tool === 'snyk' && s.snyk_installed ? 'Needs a token' : 'Not installed'),
           !ready && !(tool === 'snyk' && s.snyk_installed) && h('span', { class: 'muted small' }, ' Run ./setup.sh on the server')))))),

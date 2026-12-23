@@ -14,7 +14,7 @@ import requests
 
 from modules.settings import get_github_app_credentials
 from utils.crypto_utils import CredentialError
-from validators.input_validators import is_valid_owner, is_valid_repo
+from validators.input_validators import is_valid_owner, is_valid_repo, is_valid_sha
 
 logger = logging.getLogger(__name__)
 
@@ -24,6 +24,7 @@ MAX_PAGES = 50
 
 _lock = threading.RLock()
 _token_cache = {}   # installation id -> (token, monotonic expiry)
+_installations = {}  # owner/name -> installation id, filled by get_repositories()
 _repo_cache = {'repos': None, 'at': 0.0}
 
 
@@ -34,10 +35,11 @@ class GitHubError(Exception):
 def clear_caches():
     with _lock:
         _token_cache.clear()
+        _installations.clear()
         _repo_cache.update(repos=None, at=0.0)
 
 
-def _request(method, path, token, scheme='token', **kwargs):
+def _request(method, path, token, scheme='token', etag=None, **kwargs):
     try:
         return requests.request(
             method, API + path, timeout=15, allow_redirects=False,
@@ -46,6 +48,7 @@ def _request(method, path, token, scheme='token', **kwargs):
                 'Accept': 'application/vnd.github+json',
                 'X-GitHub-Api-Version': '2022-11-28',
                 'User-Agent': 'virtual-plumber',
+                **({'If-None-Match': etag} if etag else {}),
             }, **kwargs)
     except requests.RequestException as e:
         raise GitHubError(f'GitHub request failed: {type(e).__name__}') from e
@@ -100,10 +103,23 @@ def get_repo_token(owner, name):
     """Access token of the installation that covers this repository."""
     if not is_valid_owner(owner) or not is_valid_repo(name):
         raise GitHubError('Invalid repository name')
+    with _lock:
+        known = _installations.get(f'{owner}/{name}'.lower())
+    if known:
+        return _installation_token(known)
     response = _request('GET', f'/repos/{owner}/{name}/installation', _app_token(), 'Bearer')
     if response.status_code != 200:
         raise GitHubError(f'The GitHub App is not installed on {owner}/{name}')
     return _installation_token(response.json()['id'])
+
+
+def get_merge_base(owner, name, base, head):
+    """Commit at which a pull request branched off its target."""
+    response = repo_request('GET', owner, name, f'/compare/{base}...{head}', params={'per_page': 1})
+    sha = (response.json().get('merge_base_commit') or {}).get('sha') if response.status_code == 200 else None
+    if not is_valid_sha(sha):
+        raise GitHubError('GitHub did not report the starting point of the pull request')
+    return sha
 
 
 def repo_request(method, owner, name, path, **kwargs):
@@ -118,7 +134,7 @@ def get_repositories(refresh=False):
                 and time.monotonic() - _repo_cache['at'] < REPO_CACHE_SECONDS):
             return list(_repo_cache['repos'])
 
-    repositories = []
+    repositories, installations = [], {}
     for installation in _paginate('/app/installations', _app_token(), 'Bearer'):
         if installation.get('suspended_at'):
             continue
@@ -127,6 +143,7 @@ def get_repositories(refresh=False):
             owner = (repo.get('owner') or {}).get('login')
             if not is_valid_owner(owner) or not is_valid_repo(repo.get('name')):
                 continue
+            installations[f"{owner}/{repo['name']}".lower()] = installation['id']
             repositories.append({
                 'id': repo['id'],
                 'name': repo['name'],
@@ -138,6 +155,8 @@ def get_repositories(refresh=False):
     repositories.sort(key=lambda r: r['full_name'].lower())
     with _lock:
         _repo_cache.update(repos=repositories, at=time.monotonic())
+        _installations.clear()
+        _installations.update(installations)
     return list(repositories)
 
 

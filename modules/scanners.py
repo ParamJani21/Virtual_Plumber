@@ -301,7 +301,11 @@ _trivy_lock = threading.Lock()
 
 
 def run_trivy(workdir):
-    argv = [_require('trivy'), 'fs', '--scanners', 'vuln', '--format', 'json', '--quiet', CHECKOUT_DIR]
+    argv = [_require('trivy'), 'fs', '--scanners', 'vuln', '--format', 'json', '--quiet',
+            '--disable-telemetry', '--skip-version-check', CHECKOUT_DIR]
+    # Without this, Java dependencies are looked up at Maven Central.
+    if env_config.get_bool('TRIVY_OFFLINE'):
+        argv.append('--offline-scan')
     with _trivy_lock:
         report = _parse_json(run_tool(argv, workdir, 1200), 'trivy')
     if not isinstance(report, dict):

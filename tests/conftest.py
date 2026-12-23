@@ -15,7 +15,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from app import auth_routes, create_app, routes  # noqa: E402
 from auth.utils import end_all_sessions  # noqa: E402
-from models.database import ScanHistory, User, db  # noqa: E402
+from models.database import RepositoryAccess, ScanHistory, User, db  # noqa: E402
 from models.false_positive import FalsePositiveRecord  # noqa: E402
 from modules import paths, repos, scanners  # noqa: E402
 
@@ -37,12 +37,13 @@ def clean(app):
             end_all_sessions(user.id)
         FalsePositiveRecord.query.delete()
         ScanHistory.query.delete()
+        RepositoryAccess.query.delete()
         User.query.delete()
         ids = {}
         for name, role, parent in (('root', 'admin', None), ('op1', 'operator', 'root'), ('op2', 'operator', 'root'),
                                    ('view1', 'viewer', 'op1'), ('view2', 'viewer', 'op2')):
             user = User(username=name, role=role, password_hash=PASSWORD_HASH, is_first_login=False,
-                        account_status='active', created_by_id=ids.get(parent))
+                        account_status='active', created_by_id=ids.get(parent), all_repositories=True)
             db.session.add(user)
             db.session.flush()
             ids[name] = user.id
@@ -114,6 +115,7 @@ def github(monkeypatch):
     from modules import control_apis, github_status, pr_comment, pr_scan_handler
     for module in (github_status, pr_comment, pr_scan_handler):
         monkeypatch.setattr(module, 'repo_request', request)
+    monkeypatch.setattr(control_apis, 'get_merge_base', lambda owner, name, base, head: base)
     monkeypatch.setattr(control_apis, 'get_repo_token', lambda *a: 'ghs_testtoken1234567890')
     monkeypatch.setattr(repos, 'get_repositories', lambda refresh=False: [dict(repo)])
     monkeypatch.setattr(routes, 'get_repositories', lambda refresh=False: [dict(repo)])

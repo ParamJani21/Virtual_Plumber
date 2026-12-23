@@ -1,6 +1,7 @@
 """Combines the output of all scanners into one list of findings."""
 
 import re
+from collections import Counter
 
 from packaging.version import InvalidVersion, parse as parse_version
 
@@ -158,3 +159,23 @@ def merge_findings(repo, results):
     for number, finding in enumerate(merger.findings, 1):
         finding['id'] = str(number)
     return merger.findings
+
+
+def _novelty_key(finding):
+    if finding['sources'][0] == 'snyk' and finding['category'] == 'code':
+        # Its fingerprint contains the line number, which moves with any edit.
+        return ('snyk', finding['file'], finding['title'], finding['message'])
+    return finding['fingerprint']
+
+
+def mark_new(findings, baseline):
+    """Set `new` on findings that the baseline does not contain.
+
+    Occurrences are counted: a second copy of a vulnerable line is new even if
+    the file already had one.
+    """
+    known = Counter(_novelty_key(f) for f in baseline)
+    for finding in findings:
+        key = _novelty_key(finding)
+        finding['new'] = known[key] <= 0
+        known[key] -= 1

@@ -171,7 +171,7 @@ def create_app(config=None):
         SESSION_COOKIE_HTTPONLY=True,
         SESSION_COOKIE_SAMESITE='Lax',
         SESSION_COOKIE_SECURE=env_config.get_bool('SESSION_COOKIE_SECURE'),
-        MAX_CONTENT_LENGTH=25 * 1024 * 1024,  # GitHub's webhook limit
+        MAX_CONTENT_LENGTH=25 * 1024 * 1024,
     )
     hosts = [h.strip() for h in env_config.get_setting('ALLOWED_HOSTS').split(',') if h.strip()]
     if hosts:
@@ -219,6 +219,7 @@ def create_app(config=None):
         def sqlite_pragmas(connection, _):
             connection.execute('PRAGMA journal_mode=WAL')
 
+        from modules.access import migrate_existing_users
         from modules.control_apis import recover_after_restart
         from modules.settings import migrate_legacy_settings
         ensure_encryption_key()
@@ -226,6 +227,7 @@ def create_app(config=None):
         _add_missing_columns()
         _ensure_admin(app.logger)
         migrate_legacy_settings()
+        migrate_existing_users()
         recover_after_restart()
         if os.path.exists(paths.DB_PATH):
             os.chmod(paths.DB_PATH, 0o600)

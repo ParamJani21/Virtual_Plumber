@@ -37,7 +37,7 @@ async function renderScan() {
   const search = h('input', { type: 'search', placeholder: 'Search title, file or package', 'aria-label': 'Search findings' });
   const severity = select('severity', [['', 'All severities'], ...SEVERITIES.map(s => [s, titleCase(s)])], '', { 'aria-label': 'Severity' });
   const category = select('category', [['', 'All categories'], ...Object.entries(CATEGORY_NAMES)], '', { 'aria-label': 'Category' });
-  const state = select('state', [['open', 'Open'], ['suppressed', 'Accepted false positives'], ['', 'All']], 'open', { 'aria-label': 'State' });
+  const state = select('state', [['open', 'Open'], ...(scan.baseline ? [['new', 'Added by this pull request']] : []), ['suppressed', 'Accepted false positives'], ['', 'All']], 'open', { 'aria-label': 'State' });
   const list = h('div', {});
   const request = h('button', { class: 'btn', type: 'button', disabled: true, onclick: () => openDialog({
     title: `Report ${plural(selected.size, 'finding')} as false positive`, submit: 'Submit',
@@ -58,7 +58,7 @@ async function renderScan() {
           onclick: e => e.stopPropagation(),
           onchange: e => { e.target.checked ? selected.add(f.id) : selected.delete(f.id); request.disabled = !selected.size; } }),
         severityLabel(f.severity),
-        h('span', {}, h('span', { class: 'title' }, f.title), h('div', { class: 'muted small mono break' }, f.file + (f.line ? `:${f.line}` : ''))),
+        h('span', {}, h('span', { class: 'title' }, f.title), scan.baseline && f.new && [' ', h('span', { class: 'tag tag-info' }, 'New')], h('div', { class: 'muted small mono break' }, f.file + (f.line ? `:${f.line}` : ''))),
         f.fp_status ? fpStatus(f.fp_status) : f.suppressed ? fpStatus('APPROVED_FP') : h('span', { class: 'muted small' }, CATEGORY_NAMES[f.category] || '')));
     details.addEventListener('toggle', () => { if (details.open && details.children.length === 1) details.append(findingBody(f)); });
     return details;
@@ -67,7 +67,7 @@ async function renderScan() {
     const text = search.value.toLowerCase();
     const shown = scan.findings.filter(f => (!severity.value || f.severity === severity.value)
       && (!category.value || f.category === category.value)
-      && (!state.value || f.suppressed === (state.value === 'suppressed'))
+      && (!state.value || (f.suppressed === (state.value === 'suppressed') && (state.value !== 'new' || f.new)))
       && `${f.title} ${f.file} ${JSON.stringify(f.details || '')}`.toLowerCase().includes(text));
     list.replaceChildren(...(shown.length ? shown.slice(0, limit).map(row)
       : [emptyState(scan.findings.length ? 'No matching findings' : 'No findings', scan.findings.length ? 'Change the filters to see more.' : scan.incomplete ? 'Some scanners did not run, so this result is not complete.' : 'The scanners reported nothing.')]));
@@ -96,6 +96,7 @@ async function renderScan() {
         h('p', { class: 'break' }, [scan.is_pr_scan ? `Pull request #${scan.pr_number}: ${scan.pr_title || ''}` : scan.branch, scan.commit && scan.commit.slice(0, 10), formatDate(scan.timestamp)].filter(Boolean).join(' · '))),
       h('div', { class: 'actions' }, request, h('button', { class: 'btn btn-primary', type: 'button', onclick: exportReport }, 'Export report')))),
     problems.length > 0 && h('div', { class: 'notice' }, 'Incomplete scan. ', problems.map(([tool, t]) => `${TOOL_NAMES[tool] || tool}: ${t.error}. `).join('')),
+    scan.baseline && h('div', { class: 'notice' }, `This pull request adds ${plural(scan.findings.filter(f => f.new && !f.suppressed).length, 'finding')}. The others were already in the target branch and do not fail the check.`),
     h('div', { class: 'stats' }, SEVERITIES.map(s => h('div', { class: 'panel stat' }, h('div', { class: 'label' }, severityDot(s), titleCase(s)), h('div', { class: 'value' }, String(scan.severity[s])))),
       h('div', { class: 'panel stat' }, h('div', { class: 'label' }, 'Accepted false positives'), h('div', { class: 'value' }, String(scan.suppressed)))),
     h('div', {}, h('div', { class: 'filters' }, search, severity, category, state), h('section', { class: 'panel' }, list))));

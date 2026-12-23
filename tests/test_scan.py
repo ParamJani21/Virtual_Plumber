@@ -120,7 +120,7 @@ def hook(app):
     env_config.save_setting('GITHUB_WEBHOOK_SECRET', SECRET)
 
     def send(sha, action='opened', event='pull_request', secret=SECRET, **changes):
-        pull = {'number': 5, 'title': 'T', 'head': {'sha': sha, 'ref': 'main'}}
+        pull = {'number': 5, 'title': 'T', 'head': {'sha': sha, 'ref': 'main'}, 'base': {'sha': 'c' * 40, 'ref': 'main'}}
         body = json.dumps({'action': action, 'pull_request': pull, 'repository': {
             'id': 7, 'name': 'shop', 'owner': {'login': 'acme'}}, **changes}).encode()
         signature = 'sha256=' + hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
@@ -175,13 +175,13 @@ def test_blocking_closes_the_pull_request(app, login, hook, github, origin, tool
     sha = origin({'a': '1'}, ref='refs/pull/5/head')
     tools('trivy', '''echo '{"Results":[{"Target":"p","Vulnerabilities":[{"PkgName":"l","VulnerabilityID":"CVE-1","Severity":"HIGH"}]}]}' ''')
     admin = login('root')
-    assert admin.post('/api/settings/pr-scan', {'pr_scan_enabled': True, 'pr_block_enabled': True, 'pr_block_severity': 'HIGH'}).status_code == 200
+    assert admin.post('/api/settings/pr-scan', {'pr_scan_enabled': True, 'pr_new_only': True, 'pr_block_enabled': True, 'pr_block_severity': 'HIGH'}).status_code == 200
     try:
         hook(sha)
         assert states(github) == ['pending', 'failure']
         assert ('PATCH', 'acme/shop/pulls/5', {'state': 'closed'}) in github
     finally:
-        admin.post('/api/settings/pr-scan', {'pr_scan_enabled': True, 'pr_block_enabled': False, 'pr_block_severity': 'HIGH'})
+        admin.post('/api/settings/pr-scan', {'pr_scan_enabled': True, 'pr_new_only': True, 'pr_block_enabled': False, 'pr_block_severity': 'HIGH'})
 
 
 def test_only_valid_github_states():

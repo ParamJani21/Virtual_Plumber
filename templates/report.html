@@ -43,7 +43,7 @@ footer { margin-top: 36px; border-top: 1px solid #e1e5eb; padding-top: 12px; }
 <h2>{{ level | capitalize }} ({{ group | length }})</h2>
 {% for f in group %}
 <section class="finding">
-  <h3><span class="sev {{ level }}">{{ f.title }}</span></h3>
+  <h3><span class="sev {{ level }}">{{ f.title }}</span>{% if scan.baseline and f.new %} · New in this pull request{% endif %}</h3>
   <div class="muted">{{ f.file }}{% if f.line %}:{{ f.line }}{% endif %} · {{ (f.sources or []) | join(', ') }}{% if f.cwe %} · {{ f.cwe | join(', ') }}{% endif %}</div>
   {% for d in (f.details or {}).values() if d is mapping and d.package %}
   <p>{{ d.package }} {{ d.installed }}{% if d.cve %} · {{ d.cve }}{% endif %} · {% if d.fixed %}Fixed in {{ d.fixed }}{% else %}No fix available{% endif %}</p>

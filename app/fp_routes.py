@@ -30,7 +30,7 @@ def submit_requests():
     ids = data.get('finding_ids')
     if not isinstance(ids, list) or not 1 <= len(ids) <= 100 or not all(isinstance(i, str) for i in ids):
         raise InputError('Select between 1 and 100 findings')
-    scan = load_scan(data.get('scan_id'))
+    scan = load_scan(data.get('scan_id'), g.current_user)
     if scan is None:
         return jsonify({'status': 'error', 'message': 'Scan not found'}), 404
     findings = {str(f.get('id')): f for f in scan['findings'] if isinstance(f, dict)}

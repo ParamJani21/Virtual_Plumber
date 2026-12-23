@@ -16,8 +16,9 @@ import logging
 from datetime import datetime
 
 from auth.utils import log_audit_event
-from models.database import User, db
+from models.database import RepositoryAccess, User, db
 from models.false_positive import FalsePositiveRecord
+from modules.access import can_see, granted, sees_everything
 from utils.fingerprint import finding_fingerprint, legacy_fingerprint
 
 logger = logging.getLogger(__name__)
@@ -47,8 +48,24 @@ def _is_orphan(submitter):
     return creator is None or creator.role != 'operator'
 
 
+def _in_granted_repositories(user, query):
+    if sees_everything(user):
+        return query
+    return query.filter(db.func.lower(FalsePositiveRecord.repo_name).in_(granted(user)))
+
+
+def _operator_can_handle():
+    """SQL condition: the assigned operator exists and can see the repository."""
+    grant = db.session.query(RepositoryAccess).filter(
+        RepositoryAccess.user_id == User.id,
+        RepositoryAccess.repository == db.func.lower(FalsePositiveRecord.repo_name))
+    return db.session.query(User).filter(
+        User.id == FalsePositiveRecord.operator_id, User.role == 'operator', User.account_status != 'disabled',
+        db.or_(User.all_repositories.is_(True), grant.exists())).exists()
+
+
 def _visible(user):
-    query = FalsePositiveRecord.query
+    query = _in_granted_repositories(user, FalsePositiveRecord.query)
     if user.role == 'admin':
         return query
     if user.role == 'operator':
@@ -72,11 +89,10 @@ def _reviewable(user):
         return FalsePositiveRecord.query.filter(db.or_(
             FalsePositiveRecord.status == 'PENDING_ADMIN',
             db.and_(FalsePositiveRecord.status == 'PENDING_OPERATOR',
-                    db.or_(FalsePositiveRecord.operator_id.is_(None),
-                           FalsePositiveRecord.operator_id.notin_(
-                               db.session.query(User.id).filter_by(role='operator'))))))
+                    ~_operator_can_handle())))
     if user.role == 'operator':
-        return FalsePositiveRecord.query.filter_by(status='PENDING_OPERATOR', operator_id=user.id)
+        return _in_granted_repositories(user, FalsePositiveRecord.query).filter_by(
+            status='PENDING_OPERATOR', operator_id=user.id)
     raise FPError('You do not have permission to review requests', 403)
 
 
@@ -103,10 +119,11 @@ def _audit(user, action, record):
                                'finding': record.finding_type, 'severity': record.severity})
 
 
-def _assign_operator(viewer):
+def _assign_operator(viewer, repo):
     if not _is_orphan(viewer):
         return viewer.creator
-    return (User.query.filter_by(role='operator').order_by(User.id).first()
+    operators = User.query.filter_by(role='operator', account_status='active').order_by(User.id)
+    return (next((o for o in operators if can_see(o, repo)), None)
             or User.query.filter_by(role='admin').order_by(User.id).first())
 
 
@@ -154,7 +171,7 @@ def submit(user, scan, finding, reason):
         record.approved_by_operator_id = user.id
     else:
         record.status, next_step = 'PENDING_OPERATOR', 'operator'
-        reviewer = _assign_operator(user)
+        reviewer = _assign_operator(user, repo)
         record.operator_id = reviewer.id if reviewer else None
     _log_step(record, user, next_step, reason)
     db.session.commit()
@@ -265,7 +282,7 @@ def list_requests(user, view='all', status='', page=1, per_page=20):
     if view == 'queue':
         query = _reviewable(user)
     elif view == 'mine':
-        query = FalsePositiveRecord.query.filter_by(created_by_viewer_id=user.id)
+        query = _visible(user).filter(FalsePositiveRecord.created_by_viewer_id == user.id)
     elif view == 'all':
         query = _visible(user)
     else:

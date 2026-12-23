@@ -4,8 +4,9 @@
 
 - Every route needs a session unless it is listed in `PUBLIC_ENDPOINTS` (`auth/decorators.py`). A new route is therefore private by default.
 - Sessions are checked against the database on each request. Signing out, disabling an account, changing a role or resetting a password takes effect immediately. Only a hash of the session token is stored.
-- Changes need a CSRF token tied to the session. The GitHub webhook is authenticated by its HMAC signature instead.
+- Changes need a CSRF token tied to the session. The optional GitHub webhook is authenticated by its HMAC signature instead.
 - Accounts lock for 15 minutes after 5 failed logins, and each address is limited to 20 failures in 5 minutes. All failures return the same message.
+- Users see only the repositories granted to them (`modules/access.py`). This covers scans, reports, figures, branches and false positives. Nobody can grant a repository they cannot see.
 - Objects outside a user's scope are reported as not found.
 
 ## Scanned code is untrusted
@@ -21,13 +22,15 @@
 - GitHub credentials are encrypted in the database. The key is in `.env`, which is readable only by its owner.
 - Secrets are write-only in the settings API. Found secrets are never stored or logged, only their location.
 - TruffleHog does not test found secrets against the services they belong to unless `TRUFFLEHOG_VERIFY=true`.
+- The app opens no tunnel and needs no public address. Pull requests are found with outgoing requests to GitHub.
 - A strict Content Security Policy forbids inline and third-party scripts. The frontend never builds HTML from strings.
 
 ## Known limits
 
 - Scanners run as the same system user as the app. A vulnerability in a scanner itself could expose the app's files. Use a dedicated machine, VM or container.
 - OpenGrep skips some folders by default, such as tests and vendored packages.
-- Anyone who can sign in sees the results of every connected repository.
+- A pull request passes if it adds nothing new. Someone who can push branches could open it against a branch that already contains a problem and then switch the target. It is scanned again, but keeps the old status until the next check (2 minutes by default).
+- Access is managed here and does not follow permissions on GitHub: remove people in both places.
 - There is no multi-factor authentication or single sign-on. Put an authenticating proxy in front if you need it.
 - Accounts can be locked on purpose by someone who knows a username.
 

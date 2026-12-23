@@ -1,8 +1,8 @@
 """
 Application settings.
 
-GitHub App credentials are encrypted in the database. The webhook secret and
-ngrok values stay in .env because run.py needs them before the app starts.
+GitHub App credentials are encrypted in the database. The webhook secret and the
+Snyk token stay in .env.
 Secrets are write-only: nothing here returns one to a client.
 """
 
@@ -23,7 +23,6 @@ logger = logging.getLogger(__name__)
 
 BLOCK_SEVERITIES = ('CRITICAL', 'HIGH', 'MEDIUM', 'LOW')
 _APP_ID_RE = re.compile(r'[A-Za-z0-9.]{1,64}')
-_SUBDOMAIN_RE = re.compile(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?')
 _TOKEN_RE = re.compile(r'[\x21-\x5b\x5d-\x7e]{1,512}')  # no backslash: .env uses it to escape
 
 
@@ -46,16 +45,18 @@ def get_pr_policy():
     return {
         'pr_scan_enabled': _get('pr_scan_enabled', '1') == '1',
         'pr_block_enabled': _get('pr_block_enabled', '0') == '1',
+        'pr_new_only': _get('pr_new_only', '1') == '1',
         'pr_block_severity': _get('pr_block_severity', 'HIGH'),
     }
 
 
-def save_pr_policy(scan_enabled, block_enabled, severity):
+def save_pr_policy(scan_enabled, block_enabled, severity, new_only=True):
     if severity not in BLOCK_SEVERITIES:
         raise InputError('Invalid severity threshold')
     _set('pr_scan_enabled', '1' if scan_enabled else '0')
     _set('pr_block_enabled', '1' if block_enabled else '0')
     _set('pr_block_severity', severity)
+    _set('pr_new_only', '1' if new_only else '0')
     db.session.commit()
 
 
@@ -88,12 +89,12 @@ def get_webhook_secret():
     return env_config.get_setting('GITHUB_WEBHOOK_SECRET')
 
 
-def save_github_settings(app_id='', app_name='', private_key='', ngrok_token='', webhook_secret='',
+def save_github_settings(app_id='', app_name='', private_key='', webhook_secret='',
                          snyk_token=''):
     """Store the provided values. Empty values leave the current one as it is."""
     if app_id and not _APP_ID_RE.fullmatch(app_id):
         raise InputError('The GitHub App ID is not valid')
-    for label, value in (('ngrok token', ngrok_token), ('webhook secret', webhook_secret),
+    for label, value in (('webhook secret', webhook_secret),
                          ('Snyk token', snyk_token)):
         if value and not _TOKEN_RE.fullmatch(value):
             raise InputError(f'The {label} contains invalid characters')
@@ -114,7 +115,6 @@ def save_github_settings(app_id='', app_name='', private_key='', ngrok_token='',
         changed += [n for n, v in (('github_app_id', app_id), ('github_private_key', private_key)) if v]
     env_changes = {k: v for k, v in (
         ('GITHUB_APP_NAME', app_name),
-        ('NGROK_OAUTH_TOKEN', ngrok_token),
         ('GITHUB_WEBHOOK_SECRET', webhook_secret),
         ('SNYK_TOKEN', snyk_token),
     ) if v}
@@ -126,14 +126,6 @@ def save_github_settings(app_id='', app_name='', private_key='', ngrok_token='',
     from modules.repos import clear_caches
     clear_caches()
     return changed
-
-
-def save_ngrok_subdomain(subdomain):
-    subdomain = subdomain.lower()
-    if subdomain and not _SUBDOMAIN_RE.fullmatch(subdomain):
-        raise InputError('Enter only the subdomain: letters, numbers and hyphens')
-    env_config.save_setting('NGROK_SUBDOMAIN', subdomain)
-    return subdomain
 
 
 def public_settings():
@@ -149,10 +141,8 @@ def public_settings():
         **get_pr_policy(),
         'github_app_id': app_id or '',
         'github_app_name': env_config.get_setting('GITHUB_APP_NAME'),
-        'ngrok_subdomain': env_config.get_setting('NGROK_SUBDOMAIN'),
         'private_key_set': bool(private_key),
         'webhook_secret_set': bool(get_webhook_secret()),
-        'ngrok_token_set': bool(env_config.get_setting('NGROK_OAUTH_TOKEN')),
         'snyk_token_set': env_config.get_setting('SNYK_TOKEN') not in ('', 'skip'),
         'credential_error': credential_error,
     }

@@ -65,6 +65,7 @@ class User(db.Model):
     full_name = db.Column(db.String(255))  # User's full name
     department = db.Column(db.String(255))  # Department/team
     created_by_id = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=True)  # Who created this user
+    all_repositories = db.Column(db.Boolean, default=False)  # See modules/access.py; ignored for admins
     
     # Relationships
     creator = db.relationship('User', remote_side='User.id', backref=db.backref('created_users', lazy='dynamic'))
@@ -270,6 +271,7 @@ class ScanHistory(db.Model):
     pr_number = db.Column(db.Integer, nullable=True, index=True)  # PR number (e.g., 42)
     pr_title = db.Column(db.String(500), nullable=True)  # PR title
     pr_head_ref = db.Column(db.String(255), nullable=True)  # PR branch ref (e.g., refs/pull/42/head)
+    pr_base_ref = db.Column(db.String(255), nullable=True)  # Branch the PR targets
     
     commit_sha = db.Column(db.String(64))
     scan_types = db.Column(db.Text)  # JSON: ["sats", "sbom", "secret"]
@@ -310,6 +312,14 @@ class ScanHistory(db.Model):
             'pr_title': self.pr_title,
             'pr_head_ref': self.pr_head_ref
         }
+
+
+class RepositoryAccess(db.Model):
+    """A repository granted to a user"""
+    __tablename__ = 'repository_access'
+    
+    user_id = db.Column(db.Integer, db.ForeignKey('users.id'), primary_key=True)
+    repository = db.Column(db.String(255), primary_key=True)  # owner/name in lower case
 
 
 class AppSetting(db.Model):

@@ -9,7 +9,7 @@ from modules.env_config import env_config
 READ_ALL = ['/api/me', '/api/overview', '/api/repos', '/api/history', '/api/fp/requests', '/api/fp/pending-count', '/dashboard']
 ADMIN_ONLY = [
     ('GET', '/api/settings'), ('POST', '/api/settings/github'), ('POST', '/api/settings/pr-scan'),
-    ('POST', '/api/settings/ngrok'), ('GET', '/api/activity'), ('GET', '/api/activity/users'),
+    ('GET', '/api/activity'), ('GET', '/api/activity/users'),
     ('POST', '/api/history/delete'), ('POST', '/api/fp/requests/1/revert'),
 ]
 NOT_VIEWER = [
@@ -48,7 +48,7 @@ def test_viewer_is_read_only(login):
 
 def test_csrf(app, login):
     client = login('root')
-    assert client.http.post('/api/settings/ngrok', json={'subdomain': 'x'}).status_code == 403
+    assert client.http.post('/api/settings/github', json={'github_app_name': 'x'}).status_code == 403
     client.token = 'wrong'
     for method, path in (('POST', '/api/users'), ('POST', '/auth/logout'), ('POST', '/auth/change-password'),
                          ('DELETE', '/api/users/2')):
@@ -163,13 +163,13 @@ def test_settings_never_return_secrets(app, login):
     pem = rsa.generate_private_key(65537, 2048).private_bytes(
         serialization.Encoding.PEM, serialization.PrivateFormat.TraditionalOpenSSL, serialization.NoEncryption()).decode()
     admin = login('root')
-    body = {'github_app_id': '123', 'github_private_key': pem, 'webhook_secret': 'whsec-0123456789abcdef', 'ngrok_token': 'ngrok-secret-token',
+    body = {'github_app_id': '123', 'github_private_key': pem, 'webhook_secret': 'whsec-0123456789abcdef',
             'snyk_token': 'snyk-secret-token'}
     assert admin.post('/api/settings/github', body).status_code == 200
     text = admin.get('/api/settings').get_data(as_text=True)
     assert json.loads(text)['private_key_set'] is True
     assert json.loads(text)['snyk_token_set'] is True
-    for secret in ('PRIVATE KEY', 'whsec-', 'ngrok-secret', 'snyk-secret', pem.splitlines()[1]):
+    for secret in ('PRIVATE KEY', 'whsec-', 'snyk-secret', pem.splitlines()[1]):
         assert secret not in text
     assert admin.post('/api/settings/github', {'webhook_secret': 'back\\nslash-0123456789'}).status_code == 400
     env_config.save_setting('SNYK_TOKEN', '')
