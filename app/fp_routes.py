@@ -3,7 +3,7 @@
 from flask import Blueprint, g, jsonify, request
 
 from auth.decorators import require_admin, require_role
-from modules import fp_manager
+from modules import fp_manager, vulnerabilities
 from modules.history import load_scan
 from validators.input_validators import InputError, require_object, text_field
 
@@ -21,26 +21,40 @@ def list_requests():
         page=request.args.get('page', 1, type=int), per_page=request.args.get('per_page', 20, type=int)))
 
 
+def _selected(data):
+    """The chosen (scan, finding) pairs, from the vulnerability list or one scan. None if not found."""
+    if 'vulnerability_ids' in data:
+        ids = vulnerabilities.parse_ids(data['vulnerability_ids'])
+        try:
+            return [vulnerabilities.as_finding(g.current_user, i) for i in ids]
+        except vulnerabilities.NotFound:
+            return None
+    ids = data.get('finding_ids')
+    if not isinstance(ids, list) or not 1 <= len(ids) <= 100 or not all(isinstance(i, str) for i in ids):
+        raise InputError('Select between 1 and 100 findings')
+    scan = load_scan(data.get('scan_id'), g.current_user)
+    if scan is None:
+        return None
+    findings = {str(f.get('id')): f for f in scan['findings'] if isinstance(f, dict)}
+    if any(i not in findings for i in ids):
+        raise InputError('Unknown finding')
+    return [(scan, findings[i]) for i in dict.fromkeys(ids)]
+
+
 @fp_bp.route('/requests', methods=['POST'])
 def submit_requests():
     data = require_object(request.get_json())
     reason = text_field(data, 'reason', 2000, required=True, multiline=True)
     if len(reason) < 10:
         raise InputError('Explain in at least 10 characters why this is a false positive')
-    ids = data.get('finding_ids')
-    if not isinstance(ids, list) or not 1 <= len(ids) <= 100 or not all(isinstance(i, str) for i in ids):
-        raise InputError('Select between 1 and 100 findings')
-    scan = load_scan(data.get('scan_id'), g.current_user)
-    if scan is None:
+    selected = _selected(data)
+    if selected is None:
         return jsonify({'status': 'error', 'message': 'Scan not found'}), 404
-    findings = {str(f.get('id')): f for f in scan['findings'] if isinstance(f, dict)}
-    if any(i not in findings for i in ids):
-        raise InputError('Unknown finding')
 
     submitted, problems = 0, []
-    for finding_id in dict.fromkeys(ids):
+    for scan, finding in selected:
         try:
-            fp_manager.submit(g.current_user, scan, findings[finding_id], reason)
+            fp_manager.submit(g.current_user, scan, finding, reason)
             submitted += 1
         except fp_manager.FPError as e:
             problems.append(str(e))

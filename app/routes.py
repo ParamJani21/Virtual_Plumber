@@ -7,7 +7,7 @@ from flask import Blueprint, abort, current_app, g, jsonify, redirect, render_te
 
 from auth.decorators import require_admin, require_role
 from auth.utils import get_audit_log_users, get_audit_logs, log_audit_event
-from modules import backup, https, sandbox, scheduler, settings
+from modules import assistant, backup, https, sample, sandbox, scheduler, settings
 from modules.access import can_see, visible_filter
 from modules.control_apis import ScanRejected, delete_scan, queue_repositories, queue_scan
 from modules.fp_manager import pending_count
@@ -19,6 +19,7 @@ from modules.repos import (
     GitHubError, find_repository, get_repositories, get_repository_branches, get_repository_stats,
 )
 from modules.scanners import find_tool, tool_availability
+from modules.vulnerabilities import get_fix_days
 from validators.input_validators import (
     InputError, bool_field, is_valid_branch, is_valid_owner, is_valid_repo, is_valid_scan_id,
     require_object, scan_types_field, text_field,
@@ -48,7 +49,7 @@ def login_alias():
 
 @bp.route('/dashboard')
 def dashboard():
-    return render_template('dashboard.html', user=g.current_user)
+    return render_template('dashboard.html', user=g.current_user, sample=sample.loaded(), ai=assistant.enabled())
 
 
 @bp.route('/false-positives')
@@ -89,11 +90,14 @@ def _repository(repo_id):
 
 @bp.route('/api/repos')
 def api_repos():
+    visible, error = visible_filter(g.current_user), None
+    repos = [r for r in sample.repositories() if visible(r['full_name'])]
     try:
-        repos = _visible_repositories(refresh=request.args.get('refresh') == '1')
+        repos += _visible_repositories(refresh=request.args.get('refresh') == '1')
     except GitHubError as e:
-        return jsonify({'repos': [], 'stats': None, 'error': str(e)})
-    return jsonify({'stats': get_repository_stats(repos), 'repos': repos, 'error': None})
+        error = str(e)
+    return jsonify({'stats': get_repository_stats(repos) if repos or not error else None, 'repos': repos, 'error': error,
+                    'connected': settings.github_connected()})
 
 
 @bp.route('/api/branches/<int:repo_id>')
@@ -225,15 +229,43 @@ def api_settings():
     return jsonify({**settings.public_settings(), 'tools': tool_availability(),
                     'snyk_installed': bool(find_tool('snyk')), 'isolation': sandbox.level(),
                     'schedule': {**scheduler.get_schedule(), 'next_run': next_run.isoformat() if next_run else None},
-                    'backup': backup.public_info(), 'https': _https_info()})
+                    'backup': backup.public_info(), 'fix_days': get_fix_days(), 'ai': assistant.get_settings(),
+                    'sample_loaded': sample.loaded(), 'https': _https_info()})
 
 
 def _https_info():
     try:
-        return {'addresses': https.addresses(),
-                'certificate': None if https.own_certificate() else https.authority_certificate()}
+        names, addresses = https.hosts(), https.addresses()
     except https.HttpsError as e:
-        return {'addresses': [], 'error': str(e)}
+        return {'hosts': '', 'addresses': [], 'running': False, 'error': str(e), 'fixed_in_env': https.fixed_in_env()}
+    return {'hosts': ', '.join(names), 'addresses': addresses, 'running': https.running(), 'error': None,
+            'fixed_in_env': https.fixed_in_env(), 'suggestion': https.suggestion(),
+            'own_certificate': https.own_certificate(), 'port': https.port()}
+
+
+@bp.route('/api/settings/network', methods=['POST'])
+@require_admin
+def api_save_network():
+    names = text_field(require_object(request.get_json()), 'hosts', 1000)
+    old = _https_info()['hosts']
+    try:
+        https.configure(current_app._get_current_object(), names)
+    except https.HttpsError as e:
+        return _error(str(e))
+    log_audit_event(action='NETWORK_ACCESS_UPDATED', resource_type='settings', old_value={'hosts': old},
+                    new_value={'hosts': names})
+    return jsonify({'status': 'success', 'message': f'Colleagues can now open {https.addresses()[0]}' if names else 'Only this computer can connect now'})
+
+
+@bp.route('/api/settings/network/certificate')
+@require_admin
+def api_network_certificate():
+    content = https.read_authority_certificate() if not https.own_certificate() else None
+    if content is None:
+        return _error('There is no certificate yet. Turn network access on first.', 404)
+    response = current_app.response_class(content, mimetype='application/x-x509-ca-cert')
+    response.headers['Content-Disposition'] = 'attachment; filename="root.crt"'
+    return response
 
 
 @bp.route('/api/settings/schedule', methods=['POST'])

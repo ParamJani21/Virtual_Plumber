@@ -13,6 +13,7 @@ from modules.backup import BackupError, backup_due, create_backup
 from modules.control_apis import queue_repositories
 from modules.repos import GitHubError, get_repositories
 from modules.scanners import SCANNERS
+from modules.settings import github_connected
 from validators.input_validators import InputError
 
 logger = logging.getLogger(__name__)
@@ -20,7 +21,7 @@ logger = logging.getLogger(__name__)
 FREQUENCIES = ('off', 'daily', 'weekly')
 RETRY_SECONDS = 600
 _KEY, _LAST_KEY = 'scan_schedule', 'scan_schedule_last'
-_DEFAULT = {'frequency': 'off', 'time': '02:00', 'weekday': 0, 'scan_types': ['sats', 'sbom', 'secret']}
+_DEFAULT = {'frequency': 'daily', 'time': '02:00', 'weekday': 0, 'scan_types': ['sats', 'sbom', 'secret']}
 _retry_at = {}
 _stop = threading.Event()
 
@@ -77,8 +78,14 @@ def run_due_scans(app, now=None):
     if schedule['frequency'] == 'off':
         return 0
     last = db.session.get(AppSetting, _LAST_KEY)
-    if last and datetime.fromisoformat(last.value) >= latest_slot(schedule, now):
+    if last is None:  # first start
+        _store(_LAST_KEY, now.isoformat())
+        db.session.commit()
         return 0
+    if datetime.fromisoformat(last.value) >= latest_slot(schedule, now):
+        return 0
+    if not github_connected():
+        return 0  # made up for once GitHub is connected
     admin = User.query.filter_by(role='admin').order_by(User.id).first()
     if admin is None:
         return 0

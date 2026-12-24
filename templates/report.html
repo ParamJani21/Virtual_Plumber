@@ -36,7 +36,7 @@ footer { margin-top: 36px; border-top: 1px solid #e1e5eb; padding-top: 12px; }
 </table>
 {% if scan.suppressed %}<p class="muted">{{ scan.suppressed }} accepted false positive(s) in this scan are not listed.</p>{% endif %}
 {% if scan.incomplete %}<p class="notice">This scan is incomplete.
-  {% for tool, info in scan.tools.items() if info.status in ('failed', 'skipped') %}{{ tool }}: {{ info.error }}. {% endfor %}</p>{% endif %}
+  {% for tool, info in scan.tools.items() if info.status in ('failed', 'skipped', 'partial') %}{{ tool }}: {{ info.error }}. {% endfor %}</p>{% endif %}
 {% for level in ['CRITICAL', 'HIGH', 'MEDIUM', 'LOW'] %}
 {% set group = findings | selectattr('severity', 'equalto', level) | list %}
 {% if group %}

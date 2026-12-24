@@ -2,12 +2,16 @@ import json
 
 import pytest
 from conftest import PASSWORD, Client
-from models.database import Session, User, db
+from models.database import Session, User, UserPreferences, db
 from modules import settings
 from modules.env_config import env_config
 
-READ_ALL = ['/api/me', '/api/overview', '/api/repos', '/api/history', '/api/fp/requests', '/api/fp/pending-count', '/dashboard']
+READ_ALL = ['/api/vulnerabilities', '/api/vulnerabilities/export', '/api/sbom', '/api/sbom/export?format=csv',
+            '/api/me', '/api/overview', '/api/repos', '/api/history', '/api/fp/requests', '/api/fp/pending-count', '/dashboard']
 ADMIN_ONLY = [
+    ('GET', '/api/compliance'), ('GET', '/api/compliance/report'), ('POST', '/api/sample-data'), ('POST', '/api/settings/ai'),
+    ('GET', '/api/settings/ai/models'),
+    ('POST', '/api/settings/deadlines'), ('POST', '/api/settings/network'), ('GET', '/api/settings/network/certificate'),
     ('GET', '/api/settings'), ('POST', '/api/settings/github'), ('POST', '/api/settings/pr-scan'),
     ('POST', '/api/settings/schedule'), ('POST', '/api/backup'), ('GET', '/api/activity'), ('GET', '/api/activity/users'),
     ('POST', '/api/history/delete'), ('POST', '/api/fp/requests/1/revert'),
@@ -25,7 +29,7 @@ def test_every_route_needs_a_session(app, anonymous):
         if rule.endpoint in public:
             continue
         path = rule.rule.replace('<int:repo_id>', '1').replace('<int:user_id>', '1').replace(
-            '<int:request_id>', '1').replace('<scan_id>', 'x')
+            '<int:request_id>', '1').replace('<int:vulnerability_id>', '1').replace('<scan_id>', 'x')
         for method in rule.methods - {'HEAD', 'OPTIONS'}:
             status = anonymous.send(method, path).status_code
             assert status in (302, 401), (method, path, status)
@@ -182,3 +186,15 @@ def test_settings_never_return_secrets(app, login):
 @pytest.mark.parametrize('body', [None, [], 'x', 1, {'username': {'$ne': 1}, 'password': ['x']}, {'username': 'root', 'password': 5}])
 def test_login_survives_odd_bodies(anonymous, body):
     assert anonymous.send('POST', '/auth/login', body).status_code in (400, 401, 415)
+
+
+def test_deleted_user_leaves_nothing_for_the_next_account(app, login):
+    admin = login('root')
+    new = {'username': 'fresh', 'role': 'viewer', 'password': PASSWORD + '1'}
+    first = admin.post('/api/users', new).get_json()['id']
+    assert admin.send('DELETE', f'/api/users/{first}').status_code == 200
+    with app.app_context():
+        assert UserPreferences.query.filter_by(user_id=first).count() == 0
+    again = admin.post('/api/users', new)
+    assert again.status_code == 201
+    assert again.get_json()['id'] == first  # SQLite reuses the id

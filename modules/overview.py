@@ -2,8 +2,9 @@
 
 from datetime import datetime, timedelta, timezone
 
-from modules.findings import SEVERITIES
+from modules.findings import SEVERITIES, count_by_severity
 from modules.history import get_scan_history
+from modules.vulnerabilities import active_items
 
 
 def _day(scan):
@@ -17,18 +18,11 @@ def get_overview_data(user, days=14):
     scans = get_scan_history(user)
     completed = [s for s in scans if s['scan_status'] == 'completed']
 
-    # Current exposure: the latest scan of each branch, pull requests excluded.
-    latest = {}
-    for scan in completed:
-        if not scan['is_pr_scan']:
-            latest.setdefault((scan['repository'].lower(), scan['branch']), scan)
-    totals = {s: sum(scan['severity'][s] for scan in latest.values()) for s in SEVERITIES}
-
+    open_items = active_items(user)
+    totals = count_by_severity(open_items)
     by_repository = {}
-    for scan in latest.values():
-        row = by_repository.setdefault(scan['repository'], dict.fromkeys(SEVERITIES, 0))
-        for severity in SEVERITIES:
-            row[severity] += scan['severity'][severity]
+    for item in open_items:
+        by_repository.setdefault(item['repository'], dict.fromkeys(SEVERITIES, 0))[item['severity']] += 1
     top = sorted(by_repository.items(), key=lambda kv: [-kv[1][s] for s in SEVERITIES])
 
     today = datetime.now(timezone.utc).date()
@@ -41,8 +35,9 @@ def get_overview_data(user, days=14):
 
     return {
         'severity': totals,
-        'open_findings': sum(totals.values()),
-        'repositories_scanned': len({key[0] for key in latest}),
+        'open_findings': len(open_items),
+        'overdue': sum(i['overdue'] for i in open_items),
+        'repositories_scanned': len({s['repository'].lower() for s in completed if not s['is_pr_scan']}),
         'scans_total': len(completed),
         'scans_active': sum(s['scan_status'] in ('pending', 'running') for s in scans),
         'scans_failed': sum(s['scan_status'] == 'failed' for s in scans),

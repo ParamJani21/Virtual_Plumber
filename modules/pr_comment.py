@@ -50,6 +50,6 @@ def build_summary_comment(counts, tool_status, scan_id, sha, blocked=False, exis
     not_run = [f'{tool} ({info["status"]})' for tool, info in tool_status.items()
                if info['status'] != 'completed']
     if not_run:
-        lines += ['', f'Not run: {", ".join(not_run)}. These checks are not covered by this result.']
+        lines += ['', f'Not complete: {", ".join(not_run)}. This result does not fully cover these checks.']
     lines += ['', f'<sub>Commit `{sha[:7]}` · Scan `{scan_id}` · Details are in the security dashboard.</sub>']
     return '\n'.join(lines)

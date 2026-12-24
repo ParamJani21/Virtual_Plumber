@@ -24,8 +24,9 @@ import subprocess
 import tempfile
 import threading
 
-from modules import paths, sandbox
+from modules import inventory, paths, sandbox
 from modules.env_config import env_config
+from modules.usage import mark_usage
 
 logger = logging.getLogger(__name__)
 
@@ -47,6 +48,8 @@ _IGNORE_MARKER_OFF = b'trufflehog_ignore'
 
 class ScannerError(Exception):
     """A tool did not produce a trustworthy result; safe to show to users."""
+
+    output = ''  # end of the tool's error output, not meant for users
 
 
 class ScannerMissing(ScannerError):
@@ -140,8 +143,10 @@ def run_tool(argv, cwd, timeout, ok_codes=(0,), extra_env=None, name=None):
         if code not in ok_codes:
             err.seek(0, os.SEEK_END)
             err.seek(max(0, err.tell() - 2000))
-            logger.error('%s exited with %s: %s', name, code, err.read().decode('utf-8', 'replace'))
-            raise ScannerError(f'{name} failed (exit code {code})')
+            error = ScannerError(f'{name} failed (exit code {code})')
+            error.output = err.read().decode('utf-8', 'replace')
+            logger.error('%s exited with %s: %s', name, code, error.output)
+            raise error
         if out.seek(0, os.SEEK_END) > MAX_OUTPUT_BYTES:
             raise ScannerError(f'{name} produced too much output')
         out.seek(0)
@@ -315,24 +320,52 @@ def run_trufflehog(workdir):
     return results
 
 
+class DependencyReport(list):
+    """Vulnerable packages, plus the inventory of all packages."""
+
+    inventory = None
+    problem = None  # why the result is only partial
+
+
 # Trivy locks its cache, and must not download its database twice at once.
 _trivy_lock = threading.Lock()
 
 
 def run_trivy(workdir):
     argv = [_require('trivy'), 'fs', '--scanners', 'vuln', '--format', 'json', '--quiet',
-            '--disable-telemetry', '--skip-version-check', CHECKOUT_DIR]
+            '--list-all-pkgs', '--include-dev-deps', '--disable-telemetry', '--skip-version-check', CHECKOUT_DIR]
     # Without this, Java dependencies are looked up at Maven Central.
-    if env_config.get_bool('TRIVY_OFFLINE'):
-        argv.append('--offline-scan')
+    offline = ['--offline-scan'] if env_config.get_bool('TRIVY_OFFLINE') else []
+    problem = None
+
+    def trivy(*extra):
+        return run_scanner([*argv, *extra], workdir, 1200, keeps_data=True, network=True)
     with _trivy_lock:
-        report = _parse_json(run_scanner(argv, workdir, 1200, keeps_data=True, network=True), 'trivy')
+        try:
+            output = trivy(*offline)
+        except ScannerError as e:
+            # Maven Central blocks an address for a while after many lookups.
+            if offline or 'maven' not in e.output.lower():
+                raise
+            problem = 'Maven Central did not answer, so indirect Java packages are missing'
+            output = trivy('--offline-scan')
+        report = _parse_json(output, 'trivy')
     if not isinstance(report, dict):
         raise ScannerError('trivy returned invalid output')
-    results = []
+    results = DependencyReport()
+    results.inventory = {'packages': inventory.packages_from_trivy(report, _relative),
+                         'unlisted': inventory.find_unlisted(os.path.join(workdir, CHECKOUT_DIR))}
+    mark_usage(results.inventory['packages'], os.path.join(workdir, CHECKOUT_DIR))
+    use = {(p['file'], p['name'], p['version']): p for p in results.inventory['packages']}
+    if problem:
+        results.problem = problem
+        results.inventory['unlisted'].insert(0, {'file': 'Java projects', 'reason': problem})
     for target in report.get('Results') or []:
+        development = {(p.get('Name'), p.get('Version')) for p in target.get('Packages') or [] if p.get('Dev')}
         for vuln in target.get('Vulnerabilities') or []:
+            known = use.get((_relative(target.get('Target')), vuln.get('PkgName'), vuln.get('InstalledVersion')), {})
             results.append({
+                'use': known.get('use'), 'used_in': known.get('used_in') or '',
                 'file': _relative(target.get('Target')),
                 'package': vuln.get('PkgName') or 'unknown',
                 'installed': vuln.get('InstalledVersion') or '',
@@ -342,6 +375,7 @@ def run_trivy(workdir):
                 'description': vuln.get('Description') or '',
                 'cve': vuln.get('VulnerabilityID') or '',
                 'cwe': vuln.get('CweIDs') or [],
+                'dev': (vuln.get('PkgName'), vuln.get('InstalledVersion')) in development,
             })
     return results
 

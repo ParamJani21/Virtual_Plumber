@@ -13,6 +13,8 @@ function findingBody(f) {
     add('Package', `${d.package} ${d.installed || ''}`);
     add('Fixed in', d.fixed || 'No fix available');
     add('Advisory', d.cve);
+    add('Used for', d.dev && 'Development only');
+    add('Really used', d.use && h('span', {}, useText(d.use, d.used_in)));
     break;
   }
   add('CWE', (f.cwe || []).join(', '));
@@ -70,7 +72,7 @@ async function renderScan() {
       && (!state.value || (f.suppressed === (state.value === 'suppressed') && (state.value !== 'new' || f.new)))
       && `${f.title} ${f.file} ${JSON.stringify(f.details || '')}`.toLowerCase().includes(text));
     list.replaceChildren(...(shown.length ? shown.slice(0, limit).map(row)
-      : [emptyState(scan.findings.length ? 'No matching findings' : 'No findings', scan.findings.length ? 'Change the filters to see more.' : scan.incomplete ? 'Some scanners did not run, so this result is not complete.' : 'The scanners reported nothing.')]));
+      : [emptyState(scan.findings.length ? 'No matching findings' : 'No findings', scan.findings.length ? 'Change the filters to see more.' : scan.incomplete ? 'Some scanners did not finish, so this result is not complete.' : 'The scanners reported nothing.')]));
     if (shown.length > limit) list.append(h('div', { class: 'panel-body' }, h('button', { class: 'btn', type: 'button', onclick: () => { limit += PAGE_SIZE; draw(); } }, `Show more (${shown.length - limit})`)));
   };
   const refilter = () => { limit = PAGE_SIZE; draw(); };
@@ -89,12 +91,12 @@ async function renderScan() {
     },
   });
 
-  const problems = Object.entries(scan.tools).filter(([, t]) => ['failed', 'skipped'].includes(t.status));
+  const problems = Object.entries(scan.tools).filter(([, t]) => ['failed', 'skipped', 'partial'].includes(t.status));
   view.replaceChildren(h('div', { class: 'stack' },
     h('div', {}, h('a', { href: '/dashboard#history', class: 'small' }, 'Back to scans'),
       h('div', { class: 'page-head' }, h('div', {}, h('h1', { class: 'break' }, scan.repository),
         h('p', { class: 'break' }, [scan.is_pr_scan ? `Pull request #${scan.pr_number}: ${scan.pr_title || ''}` : scan.branch, scan.commit && scan.commit.slice(0, 10), formatDate(scan.timestamp)].filter(Boolean).join(' · '))),
-      h('div', { class: 'actions' }, request, h('button', { class: 'btn btn-primary', type: 'button', onclick: exportReport }, 'Export report')))),
+      h('div', { class: 'actions' }, scan.packages > 0 && h('a', { class: 'btn', href: `/dashboard#sbom?${new URLSearchParams({ repository: scan.repository })}` }, plural(scan.packages, 'package')), request, h('button', { class: 'btn btn-primary', type: 'button', onclick: exportReport }, 'Export report')))),
     problems.length > 0 && h('div', { class: 'notice' }, 'Incomplete scan. ', problems.map(([tool, t]) => `${TOOL_NAMES[tool] || tool}: ${t.error}. `).join('')),
     scan.baseline && h('div', { class: 'notice' }, `This pull request adds ${plural(scan.findings.filter(f => f.new && !f.suppressed).length, 'finding')}. The others were already in the target branch and do not fail the check.`),
     h('div', { class: 'stats' }, SEVERITIES.map(s => h('div', { class: 'panel stat' }, h('div', { class: 'label' }, severityDot(s), titleCase(s)), h('div', { class: 'value' }, String(scan.severity[s])))),

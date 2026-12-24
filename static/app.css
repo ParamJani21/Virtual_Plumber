@@ -146,6 +146,26 @@ dl.facts dt { color: var(--muted); } dl.facts dd { margin: 0; overflow-wrap: any
 .timeline { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
 .timeline li { border-left: 2px solid var(--border-strong); padding-left: 12px; }
 
+/* Vulnerabilities */
+.toolbar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between; min-height: 36px; }
+.stack > .toolbar { margin-bottom: -8px; }
+.group-side { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; justify-content: flex-end; max-width: 380px; }
+.group-body { background: var(--surface-2); border-top: 1px solid var(--border); }
+.group-body tbody tr:hover { background: var(--surface); }
+.notice summary { cursor: pointer; font-weight: 550; }
+.notice ul { margin: 8px 0; padding-left: 20px; }
+
+.package { min-width: 190px; }
+
+/* Compliance, sample data and AI */
+.banner { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between; margin-bottom: 18px; }
+.empty .actions.center { justify-content: center; margin-top: 16px; }
+.inline { display: inline-flex; align-items: center; gap: 8px; color: var(--muted); }
+.top td { vertical-align: top; }
+.plain { margin: 0; padding-left: 16px; } .problem { color: var(--warn); }
+.hint { margin-bottom: -8px; }
+.ai { display: grid; gap: 8px; border: 1px solid var(--border); border-radius: 8px; padding: 13px 15px; }
+
 /* Dialogs and messages */
 dialog { border: 1px solid var(--border); border-radius: 12px; background: var(--surface); color: var(--text); padding: 0; width: min(560px, calc(100vw - 32px)); max-height: calc(100vh - 48px); box-shadow: var(--shadow); }
 dialog.wide { width: min(780px, calc(100vw - 32px)); }

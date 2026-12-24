@@ -108,16 +108,18 @@ def main():
     try:
         instance = lock_instance()  # noqa: F841 (held until the process ends)
         port = choose_port(host)
-        https.prepare()
         app = create_app()
-        https.start(port)
+        try:
+            https.start(app)
+        except https.HttpsError as e:
+            if https.fixed_in_env():
+                raise
+            print(f'\nNot reachable from the network: {e}')
 
         print(f'\n{company_name()} security dashboard')
         print(f'  Local:    http://localhost:{port}')
-        for address in https.addresses():
+        for address in https.addresses() if https.running() else []:
             print(f'  Network:  {address}')
-        if https.addresses() and not https.own_certificate():
-            print(f'  Certificate for other devices to trust:\n  {https.authority_certificate()}')
         if host not in ('127.0.0.1', 'localhost', '::1'):
             print(f'  Listening on {host}: put an HTTPS reverse proxy in front of it.')
         if os.path.exists(initial_password_path()):

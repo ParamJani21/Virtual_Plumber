@@ -69,7 +69,7 @@ def decide(counts, tools):
     broken = [tool for tool, info in tools.items() if info['status'] != 'completed']
     if broken:
         # Never report a clean result for checks that did not run.
-        return 'error', f'scan incomplete, {" and ".join(broken)} did not run'
+        return 'error', f'scan incomplete, {" and ".join(broken)} did not finish'
     return 'success', found
 
 

@@ -23,8 +23,9 @@
 - GitHub credentials are encrypted in the database. The key is in `.env`, which is readable only by its owner.
 - Secrets are write-only in the settings API. Found secrets are never stored or logged, only their location.
 - TruffleHog does not test found secrets against the services they belong to unless `TRUFFLEHOG_VERIFY=true`.
-- With `LAN_HOST` set, Caddy serves HTTPS to the network and the app itself stays on 127.0.0.1. Certificates are created locally or supplied by you.
+- With the office network turned on, Caddy serves HTTPS to the network and passes requests on through a socket only this user can open. The app's own port stays on 127.0.0.1 and does not trust forwarded addresses. Certificates are created locally or supplied by you.
 - The app opens no tunnel and needs no public address. Pull requests are found with outgoing requests to GitHub.
+- The private AI is off by default. Only loopback and private addresses are accepted, checked on every request after the name is resolved, without proxies or redirects. It gets the scanner report and up to 1,500 characters of the code around a finding, but no code for found secrets. Repository text in the question is marked as data. The answer is shown as plain text and nothing acts on it.
 - A strict Content Security Policy forbids inline and third-party scripts. The frontend never builds HTML from strings.
 
 ## Known limits
@@ -36,6 +37,9 @@
 - A pull request passes if it adds nothing new. Someone who can push branches could open it against a branch that already contains a problem and then switch the target. It is scanned again, but keeps the old status until the next check (2 minutes by default).
 - Access is managed here and does not follow permissions on GitHub: remove people in both places.
 - There is no multi-factor authentication or single sign-on. Put an authenticating proxy in front if you need it.
+- Hostile code can try to influence what the private AI says about it. Never accept a risk or a false positive because of an AI answer.
+- An AI server on another computer is reached without encryption if its address starts with `http://`.
+- The check for unused packages reads imports only. Code that loads packages in another way is not seen, so "No use found" is a hint.
 - Accounts can be locked on purpose by someone who knows a username.
 
 ## Upgrading from an earlier version

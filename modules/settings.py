@@ -85,6 +85,13 @@ def get_github_app_credentials():
     return (app_id, private_key) if app_id and private_key else (None, None)
 
 
+def github_connected():
+    try:
+        return get_github_app_credentials() != (None, None)
+    except CredentialError:
+        return False
+
+
 def get_webhook_secret():
     return env_config.get_setting('GITHUB_WEBHOOK_SECRET')
 

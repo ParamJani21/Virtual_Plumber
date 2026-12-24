@@ -5,9 +5,12 @@
     <a href="{{ base }}#overview" data-view="overview">Overview</a>
     <a href="{{ base }}#repositories" data-view="repositories">Repositories</a>
     <a href="{{ base }}#history" data-view="history">Scans</a>
+    <a href="{{ base }}#vulnerabilities" data-view="vulnerabilities">Vulnerabilities</a>
+    <a href="{{ base }}#sbom" data-view="sbom">SBOM</a>
     <a href="{{ base }}#false-positives" data-view="false-positives">False positives <span class="badge" id="pending-badge" hidden></span></a>
     {% if user.role in ('admin', 'operator') %}<a href="{{ base }}#users" data-view="users">Users</a>{% endif %}
     {% if user.role == 'admin' %}
+    <a href="{{ base }}#compliance" data-view="compliance">Compliance</a>
     <a href="{{ base }}#activity" data-view="activity">Activity</a>
     <a href="{{ base }}#settings" data-view="settings">Settings</a>
     {% endif %}

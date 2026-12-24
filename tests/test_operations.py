@@ -80,6 +80,7 @@ def test_latest_slot():
 
 
 def test_schedule_runs_once_per_slot(app, login, github, origin, tools, inline_jobs, monkeypatch):
+    monkeypatch.setattr(scheduler, 'github_connected', lambda: True)
     origin({'a': '1'})
     admin = login('root')
     body = {'frequency': 'daily', 'time': '02:00', 'weekday': 0, 'scan_types': ['secret']}
@@ -136,3 +137,47 @@ def test_unknown_host_names_are_refused(app, monkeypatch):
     for path in ('/dashboard', '/auth/login', '/api/me'):
         assert client.get(path, headers={'Host': 'evil.example'}).status_code == 400
     assert client.get('/auth/login', headers={'Host': 'security.example.lan:8443'}).status_code == 200
+
+
+def test_network_access_setting(app, login, monkeypatch):
+    started = []
+    monkeypatch.setattr(https, '_listen', lambda app: 'unix//x')
+    monkeypatch.setattr(https, '_start_caddy', started.append)
+    admin = login('root')
+    assert login('op1').post('/api/settings/network', {'hosts': 'a.lan'}).status_code == 403
+    assert admin.post('/api/settings/network', {'hosts': 'x{ y'}).status_code == 400
+    assert admin.post('/api/settings/network', {'hosts': 'Security.lan, 10.0.0.5'}).status_code == 200
+    assert admin.get('/api/settings').get_json()['https']['addresses'] == ['https://security.lan:8443', 'https://10.0.0.5:8443']
+
+    def fail(_):
+        raise https.HttpsError('port in use')
+    monkeypatch.setattr(https, '_start_caddy', fail)
+    assert admin.post('/api/settings/network', {'hosts': 'other.lan'}).status_code == 400
+    assert https.hosts() == ['security.lan', '10.0.0.5']  # the old setting is kept
+    assert admin.post('/api/settings/network', {'hosts': ''}).status_code == 200
+    assert https.hosts() == [] and len(started) == 1
+    monkeypatch.setenv('LAN_HOST', 'fixed.lan')
+    assert admin.post('/api/settings/network', {'hosts': 'x.lan'}).status_code == 400
+
+
+def test_only_known_names_and_the_real_address_arrive_from_the_network(app, monkeypatch):
+    monkeypatch.setenv('LAN_HOST', 'security.lan')
+    from werkzeug.test import Client as Raw
+    client = Raw(https._network_app(app))
+    assert client.get('/auth/login', headers={'Host': 'evil.lan'}).status_code == 400
+    response = client.get('/auth/login', headers={'Host': 'security.lan:8443', 'X-Forwarded-Proto': 'https', 'X-Forwarded-For': '10.0.0.9'})
+    assert response.status_code == 200 and 'Strict-Transport-Security' in response.headers
+    assert 'Secure' in response.headers['Set-Cookie']
+    direct = app.test_client().get('/auth/login', headers={'X-Forwarded-Proto': 'https'})
+    assert 'Strict-Transport-Security' not in direct.headers
+
+
+def test_first_start_does_not_scan_at_once(app, monkeypatch):
+    with app.app_context():
+        AppSetting.query.filter(AppSetting.key.in_(['scan_schedule', 'scan_schedule_last'])).delete(synchronize_session=False)
+        db.session.commit()
+        assert scheduler.get_schedule()['frequency'] == 'daily'
+        assert scheduler.run_due_scans(app, datetime(2026, 1, 5, 9)) == 0
+        assert _get('scan_schedule_last') == '2026-01-05T09:00:00'
+        assert scheduler.run_due_scans(app, datetime(2026, 1, 6, 9)) == 0  # GitHub is not connected
+        assert _get('scan_schedule_last') == '2026-01-05T09:00:00'

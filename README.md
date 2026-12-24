@@ -1,11 +1,11 @@
 # Virtual Plumber
 
-Self-hosted security dashboard for GitHub repositories. It scans branches and pull requests for insecure code, vulnerable dependencies and leaked secrets, reports the result back to GitHub, and routes false positives through a review.
+Self-hosted security dashboard for GitHub repositories. It scans branches and pull requests for insecure code, vulnerable dependencies and leaked secrets, follows every vulnerability until it is fixed, lists all third-party packages (SBOM), reports back to GitHub, and routes false positives through a review.
 
 | Scan | Tool | Finds |
 |------|------|-------|
 | `sats` | OpenGrep | Insecure code patterns |
-| `sbom` | Trivy | Dependencies with known vulnerabilities |
+| `sbom` | Trivy | Dependencies with known vulnerabilities, and the list of all packages |
 | `secret` | TruffleHog | Passwords, keys and tokens |
 | `snyk` | Snyk (optional, needs a token) | Code and dependency issues |
 
@@ -61,15 +61,47 @@ Require the check `virtual_plumber/scan` in your branch protection rules to bloc
 
 ### Scheduled scans
 
-Under **Settings**, choose a daily or weekly time to scan the default branch of every repository. This finds vulnerabilities published after the code was written. A run missed while the app was off is made up for at the next start.
+The default branch of every repository is scanned every night at 02:00 once GitHub is connected. Change or stop this under **Settings**. This finds vulnerabilities published after the code was written. A run missed while the app was off is made up for at the next start.
+
+## Vulnerabilities
+
+**Vulnerabilities** follows what the scanners find on your branches from scan to scan. Hundreds of findings become a work list: all advisories of a package are one task, "Update lodash to 4.18.0", and so are several reports about one line of code.
+
+- Each task has a severity, owner, state and deadline. Deadlines per severity are set under **Settings**.
+- A vulnerability is closed by the next scan that no longer finds it, never by hand. A scanner that failed or was not selected closes nothing. If it returns, it is reopened with its history.
+- Admins can accept a risk with a reason and an end date, at most a year ahead. It then counts as open again.
+- Accepting a risk does not change scan results or pull request checks.
+
+## Packages (SBOM)
+
+**SBOM** lists every third-party package of the latest dependency scan of each branch: versions, licence if stated, direct or indirect, where it is used, what brings it in, and the update that fixes it. Export it as CycloneDX 1.5 or CSV.
+
+Exact versions come from lock files. The page names files that could not be listed completely, such as a `package.json` without a lock file. Development packages are included and marked.
+
+Each scan also looks for imports of every package in the code. Packages without one are marked **No use found** and listed after the others of the same severity. This is a hint, not proof: nothing is hidden or closed because of it. It works for JavaScript, Python, Go and Rust; for Java, Ruby and PHP only a found import is reported.
+
+## Try it without GitHub
+
+On a new installation, **Try it with sample data** fills the dashboard with a pretend company: results of the real scanners for a test project. One click removes it again.
+
+## Compliance evidence
+
+**Compliance** (admins) sorts what the dashboard recorded by the controls of SOC 2 and ISO/IEC 27001:2022 it supports, for any period, and downloads it as a report. It also lists gaps, such as repositories without a scan. It is evidence for an auditor, not a certificate. The checksum of every report is kept in the activity log.
+
+## Private AI (optional)
+
+An AI model on your own computer or network can explain a vulnerability and its fix. Install [Ollama](https://ollama.com), run `ollama pull qwen2.5-coder:7b` and turn it on under **Settings → Private AI**. LM Studio, llama.cpp and vLLM work too. Addresses on the internet are refused, and the code around a found secret is never included.
 
 ## Roles
 
 | | Viewer | Operator | Admin |
 |---|:-:|:-:|:-:|
 | See repositories, scans and reports | granted | granted | all |
-| Report false positives | ✓ | ✓ | ✓ |
+| Report false positives, comment | ✓ | ✓ | ✓ |
 | Start scans | | granted | all |
+| Assign vulnerabilities, set in progress | | granted | all |
+| Ask the private AI | ✓ | ✓ | ✓ |
+| Accept risks, set deadlines, compliance reports, sample data | | | ✓ |
 | Review false positives | | own viewers | all |
 | Manage users | | own viewers | all |
 | Delete scans, activity log, settings | | | ✓ |
@@ -80,15 +112,15 @@ A viewer's request goes to the operator who created them, then to an admin. An o
 
 ## Running in production
 
-- The app listens on `127.0.0.1` only. To let colleagues on your network in, set `LAN_HOST` in `.env` to this machine's name or address and restart with `./start.sh`. The dashboard is then also at `https://<LAN_HOST>:8443`.
-  - Set `HTTPS_CERT` and `HTTPS_KEY` to use your company's certificate. Otherwise a private authority is created in `.https/`; distribute only `.https/pki/authorities/local/root.crt` to the devices that should trust it, never the key next to it.
+- The app listens on `127.0.0.1` only. To let colleagues on your network in, turn on **Settings → Office network**. The dashboard is then also at `https://<name or address>:8443`, without a restart. (`LAN_HOST` in `.env` does the same for automatic installations.)
+  - Set `HTTPS_CERT` and `HTTPS_KEY` to use your company's certificate. Otherwise a private authority is created in `.https/`; download its certificate in Settings for the devices that should trust it. Never share the other files in `.https/`.
   - Open the port in the machine's firewall for your network only. Ports below 1024 need extra rights.
   - With your own reverse proxy instead, set `TRUSTED_PROXY_COUNT=1` and `ALLOWED_HOSTS`.
 - Scanners run isolated from the app's files with bubblewrap, or with Linux's Landlock where that is not possible. Settings shows which. Still run the app as its own user: it processes untrusted code.
 - `.env` and the database are backed up daily to `backups/`, and the last 14 are kept. Set `BACKUP_DIR` to a folder on another disk. A backup contains the key and the credentials it decrypts: keep it as private as the originals. Scan results are not included. To restore, stop the dashboard and run `venv/bin/python scripts/restore_backup.py <file>`.
 - Run a single instance. The scan queue and login limits live in memory.
 
-See `docs/Virtual-Plumber-Manual.pdf` for the illustrated manual with user stories, and `SECURITY.md` for the security design and its limits.
+See `docs/Virtual-Plumber-Manual.pdf` for the illustrated manual with user stories (built by `docs/manual-source/make.sh`), and `SECURITY.md` for the security design and its limits.
 
 ## Development
 

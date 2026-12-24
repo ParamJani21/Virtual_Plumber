@@ -44,7 +44,9 @@ API calls need a session cookie and, for changes, the `X-CSRF-Token` header (see
 │   ├── routes.py               # Pages, scans, history, settings, webhook
 │   ├── auth_routes.py          # Login, logout, change password
 │   ├── user_routes.py          # User management
-│   └── fp_routes.py            # False positive API
+│   ├── fp_routes.py            # False positive API
+│   ├── vulnerability_routes.py # Vulnerabilities and SBOM API
+│   └── feature_routes.py       # Compliance, sample data, private AI
 ├── auth/
 │   ├── decorators.py           # Default-deny access control, CSRF, require_role
 │   └── utils.py                # Sessions, audit log
@@ -58,6 +60,12 @@ API calls need a session cookie and, for changes, the `X-CSRF-Token` header (see
 │   ├── control_apis.py         # Scan queue and workflow
 │   ├── scanners.py             # Checkout and scanner execution (untrusted input!)
 │   ├── findings.py             # Merges scanner output, severities
+│   ├── vulnerabilities.py      # Follows findings over all scans: fixed, assigned, accepted
+│   ├── inventory.py            # Package list (SBOM), CycloneDX export
+│   ├── usage.py                # Looks for imports of each package (untrusted input!)
+│   ├── compliance.py           # Evidence report for SOC 2 and ISO 27001
+│   ├── sample.py               # Sample data from sample/data.json.gz
+│   ├── assistant.py            # Private AI, own network only
 │   ├── history.py, overview.py # Read stored results
 │   ├── pr_scan_handler.py      # Pull request scans and gating
 │   ├── github_status.py, pr_comment.py, repos.py   # GitHub API
@@ -99,7 +107,9 @@ A tool that is missing (`skipped`) or fails (`failed`) does not stop the others,
 3. SCAN     -> the selected tools, one after another
 4. MERGE    -> findings.merge_findings()
 5. SAVE     -> logs/tool-output/{scan_id}/merged.json
+                (and sbom.json: all packages, branch scans only)
 6. CLEANUP  -> the checkout is always removed
+7. TRACK    -> vulnerabilities.record_scan() (branch scans only)
 ```
 
 ---
@@ -179,9 +189,13 @@ sqlite3 virtual_plumber.db "SELECT scan_id, scan_status, summary FROM scan_histo
 3. **Repository content is hostile**: names, files, PR titles and scanner output.
 4. **Frontend**: build elements with `h()`. No `innerHTML`, inline scripts, inline styles or `onclick` attributes, the CSP blocks them.
 5. **Never store or log a found secret** or a credential.
-6. **A failed scanner is not a clean result.**
+6. **A failed scanner is not a clean result.** It must not mark a vulnerability as fixed either. `partial` means Trivy could not resolve Maven projects.
 7. **Call `create_app()` once**, it runs startup cleanup. Background code receives the app.
 8. **Show the company with `branding.company_name()`**, never a fixed name.
+9. **Usage is a hint.** `not_found` may sort and filter, never hide, close or lower a severity. When in doubt, `usage.py` says `unknown`.
+10. **The AI stays private.** Only loopback and private addresses, no secrets in questions, answers are shown as text and nothing acts on them.
+11. **Sample data never counts as evidence.** Check `sample.is_sample()` where numbers leave the app.
+12. **Keep the PDF manual current.** Every new feature gets its text, user story and picture in `docs/manual-source/`, then run `make.sh` there.
 
 ---
 
@@ -204,9 +218,15 @@ See `.env.example`. `COMPANY_NAME` sets the branding.
 | `/api/fp/requests`, `/api/fp/requests/<id>` | GET, POST | All, scoped |
 | `/api/fp/requests/<id>/approve`, `/reject` | POST | Operator, admin |
 | `/api/fp/requests/<id>/revert` | POST | Admin |
+| `/api/vulnerabilities`, `/<id>`, `/export` | GET | All, scoped |
+| `/api/vulnerabilities/update` | POST | All: comment. Operator, admin: assign, state. Admin: accept risk |
+| `/api/sbom`, `/package`, `/export` | GET | All, scoped |
+| `/api/vulnerabilities/<id>/explain` | POST | All, scoped |
+| `/api/compliance`, `/report` | GET | Admin |
+| `/api/sample-data`, `/api/settings/ai` | POST | Admin |
 | `/api/activity`, `/api/activity/users` | GET | Admin |
 | `/api/backup` | POST | Admin |
-| `/api/settings`, `/github`, `/pr-scan`, `/schedule` | GET, POST | Admin |
+| `/api/settings`, `/github`, `/pr-scan`, `/schedule`, `/deadlines`, `/network` | GET, POST | Admin |
 | `/github/webhook` | POST | HMAC signature, optional |
 
 ---

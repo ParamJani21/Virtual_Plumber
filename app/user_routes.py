@@ -11,6 +11,7 @@ from auth.decorators import require_role
 from auth.utils import end_all_sessions, log_audit_event
 from models.database import AuditLog, RepositoryAccess, ScanHistory, User, UserPreferences, db
 from models.false_positive import FalsePositiveRecord
+from modules import vulnerabilities
 from modules.access import granted, parse_grants, sees_everything, set_access
 from validators.input_validators import (
     InputError, bool_field, require_object, text_field, validate_email, validate_password_strength,
@@ -218,6 +219,7 @@ def delete_user(user_id):
     User.query.filter_by(created_by_id=user.id).update({'created_by_id': None})
     for column in ('created_by_viewer_id', 'operator_id', 'approved_by_operator_id', 'approved_by_admin_id'):
         FalsePositiveRecord.query.filter_by(**{column: user.id}).update({column: None})
+    vulnerabilities.user_deleted(user.id)
     db.session.expire_all()
     db.session.delete(db.session.get(User, user_id))
     db.session.commit()

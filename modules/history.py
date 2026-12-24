@@ -25,7 +25,7 @@ def _merged_path(scan_id):
     return os.path.join(paths.SCANS_DIR, scan_id, 'merged.json')
 
 
-def _read(scan_id):
+def read_result(scan_id):
     try:
         with open(_merged_path(scan_id), encoding='utf-8') as f:
             data = json.load(f)
@@ -34,7 +34,7 @@ def _read(scan_id):
     return data if isinstance(data, dict) and isinstance(data.get('findings'), list) else None
 
 
-def _repository(owner, name):
+def repository_name(owner, name):
     return f'{owner}/{name}' if owner and name else name or 'Unknown repository'
 
 
@@ -47,7 +47,7 @@ def _tools(data):
 
 
 def _incomplete(tools):
-    return any(info.get('status') in ('failed', 'skipped') for info in tools.values())
+    return any(info.get('status') in ('failed', 'skipped', 'partial') for info in tools.values())
 
 
 def _summarise(scan_id, mtime):
@@ -55,10 +55,10 @@ def _summarise(scan_id, mtime):
         cached = _cache.get(scan_id)
     if cached and cached[0] == mtime:
         return cached
-    data = _read(scan_id)
+    data = read_result(scan_id)
     if data is None:
         return None
-    repo = _repository(data.get('repo_owner'), data.get('repo_name'))
+    repo = repository_name(data.get('repo_owner'), data.get('repo_name'))
     entry = {
         'scan_id': scan_id,
         'timestamp': str(data.get('timestamp') or ''),
@@ -117,13 +117,13 @@ def get_scan_history(user=None):
             del _cache[stale]
 
     for row in ScanHistory.query.filter(ScanHistory.scan_status.notin_(('completed', 'deleted'))):
-        if row.scan_id in seen or not visible(_repository(row.repo_owner, row.repo_name)):
+        if row.scan_id in seen or not visible(repository_name(row.repo_owner, row.repo_name)):
             continue
         details = row.to_dict()
         scans.append({
             'scan_id': row.scan_id,
             'timestamp': row.created_at.isoformat(timespec='seconds') + 'Z',
-            'repository': _repository(row.repo_owner, row.repo_name),
+            'repository': repository_name(row.repo_owner, row.repo_name),
             'branch': row.repo_branch or '', 'commit': row.commit_sha,
             'is_pr_scan': bool(row.is_pr_scan), 'pr_number': row.pr_number, 'pr_title': row.pr_title,
             'scan_types': details['scan_types'], 'scan_status': row.scan_status,
@@ -136,8 +136,8 @@ def get_scan_history(user=None):
 
 def load_scan(scan_id, user):
     """Stored result of a scan, or None if missing or not visible to the user."""
-    data = _read(scan_id) if is_valid_scan_id(scan_id) else None
-    if data is None or not can_see(user, _repository(data.get('repo_owner'), data.get('repo_name'))):
+    data = read_result(scan_id) if is_valid_scan_id(scan_id) else None
+    if data is None or not can_see(user, repository_name(data.get('repo_owner'), data.get('repo_name'))):
         return None
     return data
 
@@ -153,7 +153,7 @@ def get_scan_details(scan_id, user):
     data = load_scan(scan_id, user)
     if data is None:
         return None
-    repo = _repository(data.get('repo_owner'), data.get('repo_name'))
+    repo = repository_name(data.get('repo_owner'), data.get('repo_name'))
     findings = apply_suppressions([f for f in data['findings'] if isinstance(f, dict)], repo)
     states = request_states(findings, repo)
     severity, categories = dict.fromkeys(SEVERITIES, 0), {}
@@ -173,7 +173,7 @@ def get_scan_details(scan_id, user):
         'branch': data.get('repo_branch'), 'commit': data.get('commit'),
         'is_pr_scan': bool(data.get('is_pr_scan')), 'pr_number': data.get('pr_number'),
         'pr_title': data.get('pr_title'), 'baseline': data.get('baseline'),
-        'scan_types': data.get('scan_types') or [], 'tools': tools, 'incomplete': _incomplete(tools),
+        'scan_types': data.get('scan_types') or [], 'packages': data.get('packages'), 'tools': tools, 'incomplete': _incomplete(tools),
         'severity': severity, 'categories': categories,
         'total_findings': sum(severity.values()),
         'suppressed': sum(1 for f in findings if f['suppressed']),

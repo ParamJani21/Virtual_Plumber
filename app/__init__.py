@@ -185,11 +185,13 @@ def create_app(config=None):
     db.init_app(app)
 
     from app.auth_routes import auth_bp
+    from app.feature_routes import features_bp
     from app.fp_routes import fp_bp
     from app.routes import bp
     from app.user_routes import users_bp
+    from app.vulnerability_routes import vulnerabilities_bp
     init_access_control(app)
-    for blueprint in (bp, auth_bp, users_bp, fp_bp):
+    for blueprint in (bp, auth_bp, users_bp, fp_bp, vulnerabilities_bp, features_bp):
         app.register_blueprint(blueprint)
     _register_errors(app)
 
@@ -222,6 +224,7 @@ def create_app(config=None):
         from modules.access import migrate_existing_users
         from modules.control_apis import recover_after_restart
         from modules.settings import migrate_legacy_settings
+        from modules.vulnerabilities import import_stored_scans
         ensure_encryption_key()
         db.create_all()
         _add_missing_columns()
@@ -229,6 +232,7 @@ def create_app(config=None):
         migrate_legacy_settings()
         migrate_existing_users()
         recover_after_restart()
+        import_stored_scans()
         if os.path.exists(paths.DB_PATH):
             os.chmod(paths.DB_PATH, 0o600)
     app.logger.info('%s security dashboard ready', company_name())

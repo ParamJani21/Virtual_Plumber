@@ -28,12 +28,20 @@ function h(tag, props, ...children) {
     else if (key in el && typeof value !== 'string') el[key] = value;
     else el.setAttribute(key, value === true ? '' : value);
   }
-  el.append(...children.flat().filter(c => c !== null && c !== undefined && c !== false));
+  el.append(...children.flat(Infinity).filter(c => c !== null && c !== undefined && c !== false));
   return el;
 }
 
 const $ = id => document.getElementById(id);
 const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+
+// Runs the function once typing has paused.
+function debounce(action, wait = 250) {
+  let timer = null;
+  return () => { clearTimeout(timer); timer = setTimeout(action, wait); };
+}
+// Filters in the address, as in #sbom?repository=owner/name
+const hashParams = () => new URLSearchParams(location.hash.split('?')[1] || '');
 
 async function api(path, { method = 'GET', body } = {}) {
   const headers = { Accept: 'application/json' };
@@ -130,7 +138,7 @@ function scanStatus(scan) {
   if (scan.scan_status === 'pending') return h('span', { class: 'tag' }, 'Queued');
   if (scan.scan_status === 'running') return h('span', { class: 'tag tag-info' }, 'Running');
   if (scan.scan_status === 'failed') return h('span', { class: 'tag tag-bad', title: scan.error || '' }, 'Failed');
-  if (scan.incomplete) return h('span', { class: 'tag tag-warn', title: 'Some scanners did not run' }, 'Incomplete');
+  if (scan.incomplete) return h('span', { class: 'tag tag-warn', title: 'Some scanners did not finish' }, 'Incomplete');
   return h('span', { class: 'tag tag-ok' }, 'Completed');
 }
 
@@ -138,6 +146,11 @@ function fpStatus(status) {
   const [label, style] = FP_STATUS[status] || [status, ''];
   return h('span', { class: `tag ${style}` }, label);
 }
+
+// Whether the code really uses a package: see modules/usage.py
+const USE = { used: 'Used in the code', unknown: 'Not known', not_found: 'No use found' };
+const useTag = use => use === 'not_found' && h('span', { class: 'tag', title: 'No import of this package was found in the code. Check it before you rely on this.' }, USE.not_found);
+const useText = (use, where) => use === 'used' ? ['Yes, imported in ', h('span', { class: 'mono' }, where)] : use === 'not_found' ? 'No import found in the code' : 'Not known';
 
 const emptyState = (title, text) => h('div', { class: 'empty' }, h('strong', {}, title), text);
 

@@ -16,8 +16,9 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from app import auth_routes, create_app, routes  # noqa: E402
 from auth.utils import end_all_sessions  # noqa: E402
-from models.database import RepositoryAccess, ScanHistory, User, db  # noqa: E402
+from models.database import AppSetting, RepositoryAccess, ScanHistory, User, UserPreferences, db  # noqa: E402
 from models.false_positive import FalsePositiveRecord  # noqa: E402
+from models.vulnerability import Vulnerability, VulnerabilityEvent  # noqa: E402
 from modules import paths, repos, scanners  # noqa: E402
 
 PASSWORD = 'Correct-Horse-9-Battery'
@@ -30,15 +31,22 @@ def app():
 
 
 @pytest.fixture(autouse=True)
-def clean(app):
+def clean(app, monkeypatch):
+    def no_network(*args, **kwargs):
+        pytest.fail(f'A test tried to contact GitHub: {args}')
+    monkeypatch.setattr(repos.requests, 'request', no_network)
     for limiter in (auth_routes.login_failures, auth_routes.password_attempts, routes.webhook_failures):
         limiter.reset()
     with app.app_context():
         for user in User.query.all():
             end_all_sessions(user.id)
         FalsePositiveRecord.query.delete()
+        VulnerabilityEvent.query.delete()
+        Vulnerability.query.delete()
         ScanHistory.query.delete()
         RepositoryAccess.query.delete()
+        UserPreferences.query.delete()
+        AppSetting.query.delete()
         User.query.delete()
         ids = {}
         for name, role, parent in (('root', 'admin', None), ('op1', 'operator', 'root'), ('op2', 'operator', 'root'),

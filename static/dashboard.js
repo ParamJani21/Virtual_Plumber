@@ -80,7 +80,7 @@ function repositoryBars(rows) {
         attachTooltip(segment, `${row.severity[s]} ${s.toLowerCase()}`, row.repository);
         track.append(segment);
       }
-      return h('div', { class: 'bar-row' }, h('span', { class: 'break' }, row.repository), track, h('span', { class: 'num' }, String(total(row))));
+      return h('div', { class: 'bar-row' }, h('a', { class: 'break', href: `#vulnerabilities?${new URLSearchParams({ repository: row.repository })}` }, row.repository), track, h('span', { class: 'num' }, String(total(row))));
     }));
 }
 
@@ -100,18 +100,34 @@ function scanRows(scans, selection) {
     h('td', { class: 'nowrap muted' }, formatDate(scan.timestamp))));
 }
 
+// A pretend company to look around before GitHub is connected.
+function sampleButton(load, primary) {
+  return h('button', { class: 'btn' + (primary ? ' btn-primary' : ''), type: 'button', onclick: e => busy(e.target, async () => {
+    await api('/api/sample-data', { method: 'POST', body: { loaded: load } });
+    if (load) location.hash = 'overview';
+    location.reload();
+  }) }, load ? 'Try it with sample data' : 'Remove sample data');
+}
+const sampleBanner = () => h('div', { class: 'notice banner' },
+  h('span', {}, 'Repositories named sample--company are made up, so you can look around. They never count as evidence.'), role === 'admin' && sampleButton(false));
+
 async function overview() {
   const d = await api('/api/overview');
-  const active = d.scans_active ? `${d.scans_active} in progress` : 'None in progress';
+  if (role === 'admin' && !d.scans_total && !d.scans_active) {
+    return h('div', {}, pageHead('Overview', 'Nothing has been scanned yet'),
+      panel(null, h('div', { class: 'empty' }, h('strong', {}, 'Welcome'), 'Connect GitHub to scan your own repositories, or look around with a pretend company first.',
+        h('div', { class: 'actions center' }, h('a', { class: 'btn btn-primary', href: '#settings' }, 'Connect GitHub'), sampleButton(true)))));
+  }
+  const active = d.scans_active ? `${d.scans_active} in progress` : 'none in progress';
   return h('div', {},
-    pageHead('Overview', 'Open findings from the latest scan of every branch. Pull requests are not included.'),
+    pageHead('Overview', 'Open vulnerabilities on all scanned branches. Pull requests are not included.'),
     h('div', { class: 'stack' },
       h('div', { class: 'stats' },
         SEVERITIES.map(s => stat(titleCase(s), d.severity[s], null, s)),
-        stat('Repositories scanned', d.repositories_scanned), stat('Completed scans', d.scans_total, active)),
+        stat('Overdue', d.overdue, 'Past their deadline'), stat('Repositories scanned', d.repositories_scanned, `${plural(d.scans_total, 'scan')}, ${active}`)),
       h('div', { class: 'grid-2' },
-        panel('Repositories with the most severe findings', h('div', { class: 'panel-body' }, d.top_repositories.length
-          ? repositoryBars(d.top_repositories) : emptyState('No open findings', d.scans_total ? 'The latest scans are clean.' : 'Results appear here after the first scan.'))),
+        panel('Most severe repositories', h('div', { class: 'panel-body' }, d.top_repositories.length
+          ? repositoryBars(d.top_repositories) : emptyState('No open vulnerabilities', d.scans_total ? 'The latest scans are clean.' : 'Results appear here after the first scan.')), h('a', { href: '#vulnerabilities' }, 'All vulnerabilities')),
         panel('Findings reported per day, last 14 days', h('div', { class: 'panel-body' }, trendChart(d.trend)))),
       panel('Recent scans', d.recent.length ? table(['Repository', 'Status', 'Findings', 'Date'], scanRows(d.recent))
         : emptyState('No scans yet', canScan ? 'Start one from Repositories.' : 'Scans started by your team appear here.'),
@@ -164,7 +180,8 @@ const REPO_STATUS = {
 };
 
 async function repositories(refresh) {
-  const { repos, stats, error } = await api('/api/repos' + (refresh ? '?refresh=1' : ''));
+  const { repos, stats, error, connected } = await api('/api/repos' + (refresh ? '?refresh=1' : ''));
+  const own = repos.filter(r => !r.sample).length;
   const search = h('input', { type: 'search', placeholder: 'Search repositories', 'aria-label': 'Search repositories' });
   const status = select('status', [['', 'All results'], ...Object.entries(REPO_STATUS).map(([k, v]) => [k, v[0]])], '', { 'aria-label': 'Result' });
   const list = h('div', {});
@@ -176,7 +193,7 @@ async function repositories(refresh) {
       h('td', { class: 'break' }, r.branch),
       h('td', {}, h('span', { class: `tag ${REPO_STATUS[r.status][1]}` }, REPO_STATUS[r.status][0])),
       h('td', { class: 'nowrap muted' }, formatDate(r.last_scan)),
-      h('td', { class: 'right' }, canScan && h('button', { class: 'btn btn-small', type: 'button', onclick: () => scanDialog(r) }, 'Scan')))))
+      h('td', { class: 'right' }, r.sample ? h('span', { class: 'tag' }, 'Sample') : canScan && h('button', { class: 'btn btn-small', type: 'button', onclick: () => scanDialog(r) }, 'Scan')))))
       : emptyState(repos.length ? 'No matching repositories' : 'No repositories', repos.length ? 'Change the filters to see more.' : role === 'admin' ? 'Install the GitHub App on the repositories you want to scan.' : 'Ask an administrator for access to the repositories you need.'));
   };
   search.addEventListener('input', draw);
@@ -185,21 +202,23 @@ async function repositories(refresh) {
   return h('div', {},
     pageHead('Repositories', stats ? `${stats.total} available to you` : 'Repositories available through the GitHub App',
       h('button', { class: 'btn', type: 'button', onclick: () => show(true) }, 'Refresh'),
-      canScan && h('button', { class: 'btn btn-primary', type: 'button', disabled: !repos.length, onclick: () => scanAllDialog(repos.length) }, 'Scan all')),
-    error ? h('div', { class: 'notice' }, error, role === 'admin' && [' · ', h('a', { href: '#settings' }, 'Open settings')])
-      : [h('div', { class: 'filters' }, search, status), panel(null, list)]);
+      canScan && h('button', { class: 'btn btn-primary', type: 'button', disabled: !own, onclick: () => scanAllDialog(own) }, 'Scan all')),
+    error && h('div', { class: 'notice banner' }, h('span', {}, error, role === 'admin' && [' · ', h('a', { href: '#settings' }, 'Open settings')]),
+      role === 'admin' && !connected && !repos.length && sampleButton(true)),
+    (!error || repos.length > 0) && [h('div', { class: 'filters' }, search, status), panel(null, list)]);
 }
 
 // ------------------------------------------------------------------- Scans
 
 const historyFilter = { text: '', status: '', source: '' };
 
-async function history() {
-  const { scans } = await api('/api/history');
+// Not named history: that would replace the browser's window.history.
+async function scans() {
+  const { scans: all } = await api('/api/history');
   const selection = role === 'admin' ? new Set() : null;
   const remove = h('button', { class: 'btn btn-danger', type: 'button', disabled: true, onclick: () => openDialog({
     title: `Delete ${plural(selection.size, 'scan')}?`, submit: 'Delete', danger: true,
-    body: h('p', {}, 'The results are removed permanently. False positive decisions are kept.'),
+    body: h('p', {}, 'The results are removed permanently. When a branch has no scans left, its vulnerabilities and their history are removed too. False positive decisions are kept.'),
     onSubmit: async () => {
       toast((await api('/api/history/delete', { method: 'POST', body: { scan_ids: [...selection] } })).message);
       show();
@@ -215,13 +234,13 @@ async function history() {
   const draw = () => {
     Object.assign(historyFilter, { text: search.value, status: status.value, source: source.value });
     const text = search.value.toLowerCase();
-    const shown = scans.filter(s =>
+    const shown = all.filter(s =>
       `${s.repository} ${s.branch} ${s.pr_title || ''} #${s.pr_number || ''}`.toLowerCase().includes(text)
       && (!status.value || s.scan_status === status.value || (status.value === 'active' && ['pending', 'running'].includes(s.scan_status)))
       && (!source.value || s.is_pr_scan === (source.value === 'pr')));
     list.replaceChildren(shown.length
       ? table([selection && h('span', {}, ''), 'Repository', 'Status', 'Findings', 'Date'].filter(Boolean), scanRows(shown.slice(0, limit), selection))
-      : emptyState(scans.length ? 'No matching scans' : 'No scans yet', scans.length ? 'Change the filters to see more.' : 'Scans appear here once they are started.'));
+      : emptyState(all.length ? 'No matching scans' : 'No scans yet', all.length ? 'Change the filters to see more.' : 'Scans appear here once they are started.'));
     if (shown.length > limit) {
       list.append(h('div', { class: 'panel-body' }, h('button', { class: 'btn', type: 'button', onclick: () => { limit += 50; draw(); } }, `Show more (${shown.length - limit})`)));
     }
@@ -230,7 +249,7 @@ async function history() {
   status.addEventListener('change', draw);
   source.addEventListener('change', draw);
   draw();
-  if (scans.some(s => ['pending', 'running'].includes(s.scan_status))) {
+  if (all.some(s => ['pending', 'running'].includes(s.scan_status))) {
     const id = renderId;
     refreshTimer = setTimeout(() => {
       // Do not redraw while someone is typing, selecting or in a dialog.
@@ -418,6 +437,34 @@ async function activity() {
       h('button', { class: 'btn btn-small', type: 'button', disabled: activityFilter.offset + 50 >= data.total, onclick: move(50) }, 'Older')));
 }
 
+// -------------------------------------------------------------- Compliance
+
+const isoDay = date => date.toISOString().slice(0, 10);
+const complianceFilter = { from: isoDay(new Date(Date.now() - 90 * 864e5)), to: isoDay(new Date()), repository: '', sample: '' };
+const CONTROL_STATE = { evidence: ['Records found', 'tag-ok'], attention: ['Look at this', 'tag-warn'], none: ['No records', ''] };
+
+async function compliance() {
+  const f = complianceFilter;
+  if (document.body.dataset.sample === undefined) f.sample = '';
+  const query = () => new URLSearchParams(Object.entries(f).filter(([, v]) => v !== ''));
+  const data = await api(`/api/compliance?${query()}`);
+  const change = (key, value) => { if (value || key === 'repository' || key === 'sample') { f[key] = value; show(); } };
+  const source = data.sample_loaded && select('sample', [['', 'Real data'], ['1', 'Sample data']], f.sample, { 'aria-label': 'Data', onchange: e => { f.repository = ''; change('sample', e.target.value); } });
+  return h('div', {},
+    pageHead('Compliance', 'Records that support controls of SOC 2 and ISO 27001:2022',
+      h('button', { class: 'btn btn-primary', type: 'button', onclick: () => location.assign(`/api/compliance/report?${query()}`) }, 'Download report')),
+    h('div', { class: 'filters' },
+      h('label', { class: 'inline' }, 'From', h('input', { type: 'date', value: f.from, max: f.to, onchange: e => change('from', e.target.value) })),
+      h('label', { class: 'inline' }, 'to', h('input', { type: 'date', value: f.to, min: f.from, onchange: e => change('to', e.target.value) })),
+      !f.sample && select('repository', [['', 'All repositories'], ...data.repositories.map(r => [r, r])], f.repository, { 'aria-label': 'Repository', onchange: e => change('repository', e.target.value) }), source),
+    h('div', { class: 'stack' },
+      panel(null, table(['Topic', 'SOC 2', 'ISO 27001', 'Records', 'State'], data.controls.map(c => h('tr', { class: 'top' },
+        h('td', { class: 'name' }, h('strong', {}, c.title)), h('td', { class: 'nowrap' }, c.soc2.map(x => h('div', {}, x))), h('td', { class: 'nowrap' }, c.iso.map(x => h('div', {}, x))),
+        h('td', { class: 'break' }, h('ul', { class: 'plain' }, c.facts.map(x => h('li', {}, x)), c.problems.map(x => h('li', { class: 'problem' }, x)))),
+        h('td', {}, h('span', { class: `tag ${CONTROL_STATE[c.state][1]}` }, CONTROL_STATE[c.state][0])))))),
+      h('p', { class: 'muted small' }, 'This collects evidence. It does not certify anything: your auditor decides whether a control is met, and most controls also need evidence from outside this tool. To get a PDF, open the report and print it.')));
+}
+
 // ---------------------------------------------------------------- Settings
 
 function settingsForm(title, button, body, send) {
@@ -427,6 +474,46 @@ function settingsForm(title, button, body, send) {
     const form = new FormData(event.target);
     busy(submit, async () => { toast((await send(form)).message); show(); });
   } }, h('div', { class: 'panel-head' }, h('h2', {}, title)), h('div', { class: 'panel-body form' }, body, h('div', {}, submit)));
+}
+
+function networkPanel(n, post) {
+  const on = n.addresses.length > 0;
+  const input = h('input', { name: 'hosts', maxlength: '1000', required: true, value: n.hosts || n.suggestion || '', disabled: n.fixed_in_env });
+  const save = (button, hosts) => busy(button, async () => { toast((await post('/api/settings/network', { hosts })).message); show(); });
+  return h('form', { class: 'panel', onsubmit: e => { e.preventDefault(); save(e.submitter, input.value); } },
+    h('div', { class: 'panel-head' }, h('h2', {}, 'Office network'), h('span', { class: on && n.running ? 'tag tag-ok' : 'tag' }, on ? (n.running ? 'On' : 'Not running') : 'Off')),
+    h('div', { class: 'panel-body form' },
+      n.error && h('div', { class: 'notice notice-bad' }, n.error),
+      h('p', {}, on ? ['Colleagues open ', h('span', { class: 'mono break' }, n.addresses.join(', '))] : 'Only this computer can open the dashboard. Turn this on to let colleagues on your network in, over HTTPS. The internet stays out.'),
+      field('Name or IP address of this computer', input, n.fixed_in_env ? 'Set by LAN_HOST in .env.' : 'Several can be separated by commas. The address must not change, so ask your network team for a fixed one.'),
+      on && !n.own_certificate && h('p', { class: 'muted small' }, 'Colleagues see a warning until their device trusts the certificate. Give it to them, or let your IT team install it everywhere.'),
+      h('p', { class: 'muted small' }, `If the page does not open on another computer, allow port ${n.port || 8443} in the firewall of this one, for your own network only.`),
+      h('div', { class: 'actions' },
+        !n.fixed_in_env && h('button', { class: 'btn btn-primary', type: 'submit' }, on ? 'Save address' : 'Turn on'),
+        !n.fixed_in_env && on && h('button', { class: 'btn', type: 'button', onclick: e => save(e.target, '') }, 'Turn off'),
+        on && !n.own_certificate && h('a', { class: 'btn', href: '/api/settings/network/certificate' }, 'Download certificate'))));
+}
+
+function aiPanel(ai, post) {
+  const on = !!ai.url;
+  const list = h('datalist', { id: 'ai-models' });
+  const url = h('input', { name: 'url', maxlength: '300', required: true, value: ai.url || 'http://127.0.0.1:11434', autocomplete: 'off' });
+  const model = h('input', { name: 'model', maxlength: '200', value: ai.model, list: 'ai-models', autocomplete: 'off' });
+  const save = (button, body) => busy(button, async () => { const result = await post('/api/settings/ai', body); document.body.toggleAttribute('data-ai', !!body.url); toast(result.message); show(); });
+  const find = e => busy(e.target, async () => {
+    const { models } = await api(`/api/settings/ai/models?${new URLSearchParams({ url: url.value })}`);
+    list.replaceChildren(...models.map(m => h('option', { value: m })));
+    if (models.length && !models.includes(model.value)) model.value = models[0];
+    toast(models.length ? `Found ${plural(models.length, 'model')}: ${models.slice(0, 5).join(', ')}` : 'The server answers, but has no model yet', !models.length);
+  });
+  return h('form', { class: 'panel', onsubmit: e => { e.preventDefault(); save(e.submitter, { url: url.value, model: model.value }); } },
+    h('div', { class: 'panel-head' }, h('h2', {}, 'Private AI (optional)'), h('span', { class: on ? 'tag tag-ok' : 'tag' }, on ? 'On' : 'Off')),
+    h('div', { class: 'panel-body form' },
+      h('p', {}, 'Explains vulnerabilities with an AI model on your own computer or network. Addresses on the internet are refused, so your code never leaves.'),
+      h('div', { class: 'form-grid' }, field('Address of the AI server', url, 'Ollama, LM Studio, llama.cpp or vLLM.'), field('Model', model, 'Empty takes the first one.')), list,
+      !on && h('p', { class: 'muted small' }, 'Not installed yet? Install Ollama from ollama.com, then run: ', h('code', {}, 'ollama pull qwen2.5-coder:7b')),
+      h('div', { class: 'actions' }, h('button', { class: 'btn btn-primary', type: 'submit' }, on ? 'Save' : 'Turn on'), h('button', { class: 'btn', type: 'button', onclick: find }, 'Find models'),
+        on && h('button', { class: 'btn', type: 'button', onclick: e => save(e.target, { url: '', model: '' }) }, 'Turn off'))));
 }
 
 async function settings() {
@@ -460,16 +547,23 @@ async function settings() {
           checkbox('scan_types', name, null, { value: key, checked: s.schedule.scan_types.includes(key) }))),
         h('p', { class: 'muted small' }, s.schedule.next_run ? `Next run: ${s.schedule.next_run.replace('T', ' ').slice(0, 16)}. ` : '', 'Scans the default branch of every repository.'),
       ], form => post('/api/settings/schedule', { frequency: form.get('frequency'), weekday: Number(form.get('weekday')), time: form.get('time').slice(0, 5), scan_types: selectedTypes(form) })),
+      settingsForm('Deadlines', 'Save deadlines', [
+        h('div', { class: 'form-grid' }, SEVERITIES.map(x => field(`${titleCase(x)}, days to fix`, h('input', { name: x, type: 'number', min: '0', max: '3650', required: true, value: String(s.fix_days[x]) })))),
+        h('p', { class: 'muted small' }, 'Counted from the day a vulnerability was found. After that it shows as overdue. 0 means no deadline.'),
+      ], form => post('/api/settings/deadlines', { days: Object.fromEntries(SEVERITIES.map(x => [x, Number(form.get(x))])) })),
+      networkPanel(s.https, post),
+      aiPanel(s.ai, post),
       panel('Scanners', table(['Scanner', 'State'], Object.entries(s.tools).map(([tool, ready]) => h('tr', {}, h('td', {}, TOOL_NAMES[tool]),
         h('td', {}, h('span', { class: ready ? 'tag tag-ok' : 'tag' }, ready ? 'Ready' : tool === 'snyk' && s.snyk_installed ? 'Needs a token' : 'Not installed'),
           !ready && !(tool === 'snyk' && s.snyk_installed) && h('span', { class: 'muted small' }, ' Run ./setup.sh on the server')))))),
       panel('Protection and backups', h('div', { class: 'panel-body form' }, h('dl', { class: 'facts' },
         h('dt', {}, 'Scanner isolation'), h('dd', {}, ISOLATION[s.isolation]),
-        h('dt', {}, 'Network access'), h('dd', {}, s.https.error || (s.https.addresses.length ? s.https.addresses.join(', ') : 'This computer only. Set LAN_HOST in .env to let colleagues in over HTTPS.')),
-        s.https.certificate && s.https.addresses.length > 0 && [h('dt', {}, 'Certificate to trust'), h('dd', { class: 'mono break' }, s.https.certificate)],
         h('dt', {}, 'Last backup'), h('dd', {}, formatDate(s.backup.latest)),
         h('dt', {}, 'Backups'), h('dd', { class: 'break' }, `${s.backup.count} in ${s.backup.folder}. `, s.backup.keep ? `Made daily, the last ${s.backup.keep} are kept.` : 'Daily backups are off.')),
       h('div', {}, h('button', { class: 'btn', type: 'button', onclick: e => busy(e.target, async () => { toast((await post('/api/backup', {})).message); show(); }) }, 'Back up now')))),
+      panel('Sample data', h('div', { class: 'panel-body form' },
+        h('p', {}, s.sample_loaded ? 'The sample data is loaded. Removing it does not touch your own repositories.' : 'Fills the dashboard with the scan results of a pretend company, to look around or to show it to others.'),
+        h('div', {}, sampleButton(!s.sample_loaded)))),
       settingsForm('Snyk (optional)', 'Save Snyk token', [
         field('API token', h('input', { name: 'snyk_token', type: 'password', required: true, autocomplete: 'new-password' }),
           `${s.snyk_token_set ? 'Saved' : 'Not set'}. Get one at app.snyk.io/account. Snyk scans send your code to Snyk.`),
@@ -478,7 +572,7 @@ async function settings() {
 
 // ------------------------------------------------------------------ Router
 
-const VIEWS = { overview, repositories, history, 'false-positives': falsePositives, users, activity, settings };
+const VIEWS = { overview, repositories, history: scans, vulnerabilities, sbom, 'false-positives': falsePositives, users, compliance, activity, settings };
 
 async function updateBadge() {
   if (!canScan) return;
@@ -490,7 +584,8 @@ async function updateBadge() {
 async function show(argument) {
   clearTimeout(refreshTimer);
   hideTooltip();
-  const name = location.hash.slice(1);
+  updateBadge();
+  const name = location.hash.slice(1).split('?')[0];
   const link = document.querySelector(`.nav a[data-view="${CSS.escape(name)}"]`);
   const view = link && Object.hasOwn(VIEWS, name) ? name : 'overview';
   const id = ++renderId;
@@ -504,8 +599,8 @@ async function show(argument) {
   try { content = await VIEWS[view](argument); } catch (e) {
     content = h('div', { class: 'notice notice-bad' }, e.message, ' ', h('button', { class: 'btn btn-small', type: 'button', onclick: () => show() }, 'Try again'));
   }
-  if (id === renderId) container.replaceChildren(content);
+  if (id === renderId) container.replaceChildren(...[document.body.dataset.sample !== undefined && sampleBanner(), content].filter(Boolean));
 }
 
 window.addEventListener('hashchange', () => show());
-document.addEventListener('DOMContentLoaded', () => { show(); updateBadge(); });
+document.addEventListener('DOMContentLoaded', () => show());

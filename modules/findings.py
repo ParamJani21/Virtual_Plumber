@@ -3,8 +3,6 @@
 import re
 from collections import Counter
 
-from packaging.version import InvalidVersion, parse as parse_version
-
 from modules.env_config import env_config
 from utils.fingerprint import make_fingerprint, secret_evidence
 
@@ -36,12 +34,24 @@ def _cwes(values):
     return [m.group(0) for m in (re.match(r'CWE-\d+', str(v)) for v in values) if m]
 
 
-def _latest(versions):
-    candidates = [v.strip() for v in str(versions).split(',') if v.strip()]
-    try:
-        return max(candidates, key=parse_version) if candidates else ''
-    except InvalidVersion:
-        return ', '.join(candidates)
+def version_key(version):
+    """Sorts version numbers of any ecosystem: (numbers, is a release, text)."""
+    text = re.sub(r'^\D*', '', str(version).split('+')[0])
+    numbers = re.match(r'\d+(?:\.\d+)*', text)
+    release = tuple(int(n) for n in numbers.group(0).split('.')) if numbers else ()
+    while release and release[-1] == 0:
+        release = release[:-1]
+    rest = text[numbers.end():].lower() if numbers else text
+    early = re.match(r'[-_.]?(a|b|c|rc|m|alpha|beta|pre|dev|canary|next|snapshot|incubating)(?![a-z])', rest)
+    return release, not early, rest
+
+
+def _best_fix(installed, fixed):
+    """The nearest fixed version above the installed one, for the least disruptive update."""
+    candidates = sorted((v.strip(' ~><=^') for v in str(fixed).split(',') if v.strip(' ~><=^')), key=version_key)
+    newer = [v for v in candidates if version_key(v) > version_key(installed)]
+    stable = [v for v in newer if version_key(v)[1]]
+    return (stable or newer or candidates[-1:] or [''])[0]
 
 
 def _code_type(check_id):
@@ -73,15 +83,18 @@ class _Merger:
     def add(self, key, tool, rule, evidence, **finding):
         """Add a finding, or credit the tool if another already reported it."""
         existing = self._by_key.get(key)
+        fingerprint = make_fingerprint(self.repo, tool, rule, finding['file'], evidence)
         if existing is not None:
             if tool not in existing['sources']:
+                # Recognises it when only this tool runs next time.
+                existing.setdefault('other_fingerprints', []).append(fingerprint)
                 existing['sources'].append(tool)
                 existing['details'].update(finding['details'])
             if SEVERITIES.index(finding['severity']) < SEVERITIES.index(existing['severity']):
                 existing['severity'] = finding['severity']
             return
         finding['sources'] = [tool]
-        finding['fingerprint'] = make_fingerprint(self.repo, tool, rule, finding['file'], evidence)
+        finding['fingerprint'] = fingerprint
         self.findings.append(finding)
         self._by_key[key] = finding
 
@@ -127,16 +140,26 @@ def merge_findings(repo, results):
 
     dependencies = [('trivy', i) for i in results.get('trivy', [])]
     dependencies += [('snyk', i) for i in results.get('snyk', []) if i['kind'] == 'dependency']
+    same = {}  # one lock file can contain several vulnerable versions of a package
     for tool, item in dependencies:
-        fixed = _latest(item['fixed'])
+        same.setdefault((tool, item['file'], item['package'], item['cve'] or item['title']), []).append(item)
+    for (tool, file, package, problem), items in same.items():
+        item = items[0]
+        fixes = [f for f in (_best_fix(i['installed'], i['fixed']) for i in items) if f]
+        details = {'package': package, 'cve': item['cve'],
+                   'installed': ', '.join(sorted({i['installed'] for i in items}, key=version_key)),
+                   'fixed': max(fixes, key=version_key) if fixes else ''}
+        if all(i.get('dev') for i in items):
+            details['dev'] = True
+        # Several versions: one that is used is enough.
+        use = next((i for answer in ('used', 'unknown', 'not_found') for i in items if i.get('use') == answer), None)
+        if use:
+            details.update(use=use['use'], used_in=use['used_in'])
         merger.add(
-            ('dependency', item['file'], item['package'], item['cve'] or item['title']),
-            tool, item['cve'], item['package'],
-            file=item['file'], line=0, type='vulnerability', title=item['title'] or item['cve'],
+            ('dependency', file, package, problem), tool, item['cve'], package,
+            file=file, line=0, type='vulnerability', title=item['title'] or item['cve'],
             message=item['description'], severity=normalize_severity(item['severity']),
-            category='dependencies', cwe=_cwes(item['cwe']),
-            details={tool: {'package': item['package'], 'installed': item['installed'],
-                            'fixed': fixed, 'cve': item['cve']}})
+            category='dependencies', cwe=_cwes(item['cwe']), details={tool: details})
 
     for item in results.get('snyk', []):
         if item['kind'] != 'code':
@@ -161,7 +184,7 @@ def merge_findings(repo, results):
     return merger.findings
 
 
-def _novelty_key(finding):
+def novelty_key(finding):
     if finding['sources'][0] == 'snyk' and finding['category'] == 'code':
         # Its fingerprint contains the line number, which moves with any edit.
         return ('snyk', finding['file'], finding['title'], finding['message'])
@@ -174,8 +197,8 @@ def mark_new(findings, baseline):
     Occurrences are counted: a second copy of a vulnerable line is new even if
     the file already had one.
     """
-    known = Counter(_novelty_key(f) for f in baseline)
+    known = Counter(novelty_key(f) for f in baseline)
     for finding in findings:
-        key = _novelty_key(finding)
+        key = novelty_key(finding)
         finding['new'] = known[key] <= 0
         known[key] -= 1

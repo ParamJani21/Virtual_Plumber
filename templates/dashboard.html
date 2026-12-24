@@ -1,7 +1,9 @@
 {% extends 'base.html' %}
 {% block title %}Dashboard{% endblock %}
-{% block head %}<script src="{{ url_for('static', filename='dashboard.js') }}" defer></script>{% endblock %}
-{% block body_attrs %}data-role="{{ user.role }}"{% endblock %}
+{% block head %}<script src="{{ url_for('static', filename='vulnerabilities.js') }}" defer></script>
+  <script src="{{ url_for('static', filename='sbom.js') }}" defer></script>
+  <script src="{{ url_for('static', filename='dashboard.js') }}" defer></script>{% endblock %}
+{% block body_attrs %}data-role="{{ user.role }}"{% if sample %} data-sample{% endif %}{% if ai %} data-ai{% endif %}{% endblock %}
 {% block body %}
 <div class="shell">
   {% include '_sidebar.html' %}

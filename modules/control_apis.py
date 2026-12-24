@@ -16,9 +16,10 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 
 from models.database import ScanHistory, db
-from modules import paths
+from modules import inventory, paths, vulnerabilities
 from modules.env_config import env_config
 from modules.github_status import set_commit_status
+from modules.history import get_scan_history, read_result, repository_name
 from modules.findings import count_by_severity, mark_new, merge_findings
 from modules.repos import GitHubError, get_merge_base, get_repo_token
 from modules.settings import get_pr_policy
@@ -143,6 +144,13 @@ def _run_job(app, scan_id, pr):
         except Exception:
             db.session.rollback()
             logger.exception('Could not record the outcome of %s', scan_id)
+        if result and not pr:
+            try:
+                vulnerabilities.record_scan(result)
+                inventory.trim_cache()
+            except Exception:
+                db.session.rollback()
+                logger.exception('Could not update the vulnerability list from %s', scan_id)
         if pr:
             from modules.pr_scan_handler import report_pr_result
             try:
@@ -174,6 +182,8 @@ def _run_scanners(scan_id, workdir, scan_types):
         try:
             raw[tool] = runner(workdir)
             tools[tool] = {'status': 'completed', 'findings': len(raw[tool])}
+            if getattr(raw[tool], 'problem', None):
+                tools[tool].update(status='partial', error=raw[tool].problem)
         except ScannerMissing as e:
             tools[tool] = {'status': 'skipped', 'findings': 0, 'error': str(e)}
             logger.warning('%s: %s', scan_id, e)
@@ -249,6 +259,11 @@ def run_scan(scan_id, owner, name, branch, scan_types, pr=None):
             },
             'findings': findings,
         }
+        packages = getattr(raw.get('trivy'), 'inventory', None)
+        if packages and not pr:
+            result['packages'] = len(packages['packages'])
+            paths.ensure_private_dir(paths.SCANS_DIR)
+            inventory.save(paths.ensure_private_dir(final_dir), packages)
         _save(final_dir, result)
         logger.info('%s finished: %d findings', scan_id, len(findings))
         return result
@@ -301,6 +316,16 @@ def delete_scan(scan_id):
             db.session.delete(scan)
         db.session.commit()
     if os.path.isdir(directory) and not os.path.islink(directory):
+        stored = read_result(scan_id) or {}
         shutil.rmtree(directory)
         found = True
+        if stored and not stored.get('is_pr_scan'):
+            _forget_unscanned_branch(stored)
     return found
+
+
+def _forget_unscanned_branch(result):
+    repo, branch = repository_name(result.get('repo_owner'), result.get('repo_name')), result.get('repo_branch') or ''
+    if not any(s['repository'].lower() == repo.lower() and s['branch'] == branch and not s['is_pr_scan']
+               and s['scan_status'] == 'completed' for s in get_scan_history()):
+        vulnerabilities.forget_branch(repo, branch)

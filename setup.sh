@@ -166,12 +166,10 @@ for tool in opengrep trivy trufflehog snyk; do
     fi
 done
 
-# HTTPS for other computers, only when LAN_HOST is set in .env
-if grep -Eq '^LAN_HOST=.+' .env; then
-    if install_tool caddy $CADDY $CD_SUM "$GITHUB/caddyserver/caddy/releases/download/v$CADDY/caddy_${CADDY}_$CD_FILE.tar.gz"
-    then say '    HTTPS server: ready'
-    else FAILED="$FAILED caddy"
-    fi
+# HTTPS for other computers. Only runs if network access is turned on in Settings.
+if install_tool caddy $CADDY $CD_SUM "$GITHUB/caddyserver/caddy/releases/download/v$CADDY/caddy_${CADDY}_$CD_FILE.tar.gz"
+then say '    HTTPS server: ready'
+else FAILED="$FAILED caddy"
 fi
 
 say '==> OpenGrep rules'
