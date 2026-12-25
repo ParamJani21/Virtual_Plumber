@@ -133,3 +133,11 @@ pytest
 ```
 
 The tests use a temporary directory and stand-in scanners, so they need neither GitHub nor the real tools.
+
+## License
+
+Copyright (C) 2026 Param Jani
+
+Virtual Plumber is free software under the [GNU Affero General Public License, version 3](LICENSE) only (`AGPL-3.0-only`). You may use, change and share it. If you share a changed version, or let others use it over a network, you must offer them its source code under the same license. It comes without any warranty.
+
+`setup.sh` downloads the scanners and the OpenGrep rules from their own projects. They are not part of this repository and have their own licenses. The license of the rules does not allow selling a product or service whose value comes mainly from them.
