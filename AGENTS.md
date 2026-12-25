@@ -118,7 +118,7 @@ A tool that is missing (`skipped`) or fails (`failed`) does not stop the others,
 
 ## PR Scanning (Automated)
 
-`pr_watcher.py` asks GitHub for open pull requests every `PR_CHECK_SECONDS` and queues a scan of `refs/pull/N/head` for each new commit or target branch, verified against the announced commit. The app must keep working without any incoming connection. The webhook is optional.
+`pr_watcher.py` asks GitHub for open pull requests every `PR_CHECK_SECONDS` and queues a scan of `refs/pull/N/head` for each new commit or target branch, verified against the announced commit. The app must keep working without any incoming connection. A scan in which a tool failed is repeated after 35 minutes, 3 attempts in total. The webhook is optional.
 
 The merge base is scanned too, and `findings.mark_new()` sets `new` on what the pull request adds. Without a comparison every finding counts.
 

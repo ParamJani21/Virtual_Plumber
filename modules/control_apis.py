@@ -256,6 +256,8 @@ def run_scan(scan_id, owner, name, branch, scan_types, pr=None):
                 'by_severity': count_by_severity(findings),
                 'by_category': categories,
                 'tool_breakdown': {t: info['findings'] for t, info in tools.items()},
+                # Worth another try. A tool that is not installed is not.
+                'retry': any(info['status'] in ('failed', 'partial') for info in tools.values()),
             },
             'findings': findings,
         }
