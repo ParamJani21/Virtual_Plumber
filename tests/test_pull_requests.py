@@ -1,5 +1,7 @@
+from datetime import datetime, timedelta
+
 import pytest
-from models.database import AppSetting, db
+from models.database import AppSetting, ScanHistory, db
 from modules import pr_watcher
 from modules.findings import mark_new
 from test_scan import states
@@ -64,6 +66,32 @@ def test_old_and_malformed_pull_requests_are_ignored(watch, github):
 def test_failures_are_retried_but_not_forever(watch, github, origin, tools, inline_jobs):
     origin({'a': '1'}, ref='refs/pull/5/head')
     assert [watch(pull('b' * 40)) for _ in range(5)] == [1, 1, 1, 0, 0]
+
+
+def test_incomplete_scans_are_repeated_later(app, watch, github, origin, tools, inline_jobs):
+    base = origin({'a': 'x'})
+    sha = origin({'a': '1'}, ref='refs/pull/5/head')
+    tools('trivy', 'exit 1')
+
+    def wait():
+        with app.app_context():
+            ScanHistory.query.update({'completed_at': datetime.utcnow() - pr_watcher.RETRY_AFTER - timedelta(minutes=1)})
+            db.session.commit()
+    assert watch(pull(sha, base)) == 1 and states(github)[-1] == 'error'
+    assert watch(pull(sha, base)) == 0  # the block may not be over yet
+    wait()
+    tools('trivy', 'echo \'{"Results": []}\'')
+    assert watch(pull(sha, base)) == 1 and states(github)[-1] == 'success'
+    wait()
+    assert watch(pull(sha, base)) == 0
+
+
+def test_incomplete_scans_are_not_repeated_forever(app, watch, github, origin, tools, inline_jobs, monkeypatch):
+    base = origin({'a': 'x'})
+    sha = origin({'a': '1'}, ref='refs/pull/5/head')
+    tools('trivy', 'exit 1')
+    monkeypatch.setattr(pr_watcher, 'RETRY_AFTER', timedelta(0))
+    assert [watch(pull(sha, base)) for _ in range(5)] == [1, 1, 1, 0, 0]
 
 
 def test_existing_findings_do_not_fail_the_pull_request(app, login, watch, github, origin, tools, inline_jobs):

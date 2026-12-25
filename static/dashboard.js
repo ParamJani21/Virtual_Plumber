@@ -114,9 +114,15 @@ const sampleBanner = () => h('div', { class: 'notice banner' },
 async function overview() {
   const d = await api('/api/overview');
   if (role === 'admin' && !d.scans_total && !d.scans_active) {
+    const { connected } = await api('/api/settings');
+    if (connected) {
+      return h('div', {}, pageHead('Overview', 'Nothing has been scanned yet'),
+        panel(null, h('div', { class: 'empty' }, h('strong', {}, 'GitHub is connected'), 'Start the first scan. After that, all repositories are scanned every night.',
+          h('div', { class: 'actions center' }, h('a', { class: 'btn btn-primary', href: '#repositories' }, 'Go to repositories')))));
+    }
     return h('div', {}, pageHead('Overview', 'Nothing has been scanned yet'),
       panel(null, h('div', { class: 'empty' }, h('strong', {}, 'Welcome'), 'Connect GitHub to scan your own repositories, or look around with a pretend company first.',
-        h('div', { class: 'actions center' }, h('a', { class: 'btn btn-primary', href: '#settings' }, 'Connect GitHub'), sampleButton(true)))));
+        h('div', { class: 'actions center' }, h('button', { class: 'btn btn-primary', type: 'button', onclick: e => busy(e.target, () => createGithubApp('')) }, 'Connect GitHub'), h('a', { class: 'btn', href: '#settings' }, 'For an organisation'), sampleButton(true)))));
   }
   const active = d.scans_active ? `${d.scans_active} in progress` : 'none in progress';
   return h('div', {},
@@ -494,6 +500,30 @@ function networkPanel(n, post) {
         on && !n.own_certificate && h('a', { class: 'btn', href: '/api/settings/network/certificate' }, 'Download certificate'))));
 }
 
+// GitHub asks for confirmation, creates the App and sends the browser back.
+async function createGithubApp(organisation) {
+  const { action, manifest } = await api('/api/settings/github/app', { method: 'POST', body: { organisation } });
+  const form = h('form', { method: 'post', action, hidden: true }, h('input', { type: 'hidden', name: 'manifest', value: manifest }));
+  document.body.append(form);
+  form.submit();
+}
+
+function githubPanel(s) {
+  if (s.connected) {
+    return s.github_app_slug && h('div', { class: 'notice notice-ok banner' }, h('span', {}, 'GitHub is connected.'),
+      h('a', { class: 'btn btn-small', href: `https://github.com/apps/${encodeURIComponent(s.github_app_slug)}/installations/new`, target: '_blank', rel: 'noopener noreferrer' }, 'Choose repositories'));
+  }
+  const problem = { expired: 'That took too long or was started in another browser. Please try again.', failed: 'GitHub did not confirm the new App. Please try again.' }[hashParams().get('github')];
+  const organisation = h('input', { name: 'organisation', maxlength: '100', autocomplete: 'off', placeholder: 'Empty: your own account' });
+  return h('form', { class: 'panel', onsubmit: e => { e.preventDefault(); busy(e.submitter, () => createGithubApp(organisation.value.trim())); } },
+    h('div', { class: 'panel-head' }, h('h2', {}, 'Connect GitHub'), h('span', { class: 'tag' }, 'Not connected')),
+    h('div', { class: 'panel-body form' },
+      problem && h('div', { class: 'notice notice-bad' }, problem),
+      h('p', {}, 'Creates a private GitHub App that may read code, set the check result and comment on pull requests. The key is stored here by itself. You only confirm twice on GitHub: create the App, then choose the repositories.'),
+      field('GitHub organisation', organisation, 'You must be an owner of the organisation.'),
+      h('div', {}, h('button', { class: 'btn btn-primary', type: 'submit' }, 'Create GitHub App'))));
+}
+
 function aiPanel(ai, post) {
   const on = !!ai.url;
   const list = h('datalist', { id: 'ai-models' });
@@ -523,7 +553,8 @@ async function settings() {
   return h('div', {}, pageHead('Settings', 'Secrets are stored on the server and never shown again'),
     h('div', { class: 'stack' },
       s.credential_error && h('div', { class: 'notice notice-bad' }, s.credential_error),
-      settingsForm('GitHub App', 'Save GitHub settings', [
+      githubPanel(s),
+      settingsForm(s.connected ? 'GitHub App' : 'Or connect an existing GitHub App', 'Save GitHub settings', [
         h('div', { class: 'form-grid' },
           field('App ID', h('input', { name: 'github_app_id', value: s.github_app_id, maxlength: '64' })),
           field('App name', h('input', { name: 'github_app_name', value: s.github_app_name, maxlength: '100' }))),
@@ -553,6 +584,11 @@ async function settings() {
       ], form => post('/api/settings/deadlines', { days: Object.fromEntries(SEVERITIES.map(x => [x, Number(form.get(x))])) })),
       networkPanel(s.https, post),
       aiPanel(s.ai, post),
+      panel('Attack data', h('div', { class: 'panel-body form' },
+        h('p', {}, 'Marks vulnerabilities that attackers really use, so that you fix them first. Two public lists (CISA KEV and EPSS) are downloaded once a day. Nothing about your repositories is sent.'),
+        h('p', { class: 'muted small' }, !s.exploits.enabled ? 'Off' : s.exploits.updated ? `Updated ${formatDate(s.exploits.updated)}: ${s.exploits.exploited.toLocaleString()} used in attacks, ${s.exploits.scored.toLocaleString()} with a probability.` : 'Not downloaded yet. The internet is needed for this.'),
+        h('div', { class: 'actions' }, h('button', { class: 'btn', type: 'button', onclick: e => busy(e.target, async () => { toast((await post('/api/settings/exploits', { enabled: true })).message); show(); }) }, s.exploits.enabled ? 'Update now' : 'Turn on'),
+          s.exploits.enabled && h('button', { class: 'btn', type: 'button', onclick: e => busy(e.target, async () => { toast((await post('/api/settings/exploits', { enabled: false })).message); show(); }) }, 'Turn off')))),
       panel('Scanners', table(['Scanner', 'State'], Object.entries(s.tools).map(([tool, ready]) => h('tr', {}, h('td', {}, TOOL_NAMES[tool]),
         h('td', {}, h('span', { class: ready ? 'tag tag-ok' : 'tag' }, ready ? 'Ready' : tool === 'snyk' && s.snyk_installed ? 'Needs a token' : 'Not installed'),
           !ready && !(tool === 'snyk' && s.snyk_installed) && h('span', { class: 'muted small' }, ' Run ./setup.sh on the server')))))),

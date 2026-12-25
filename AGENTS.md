@@ -56,6 +56,7 @@ API calls need a session cookie and, for changes, the `X-CSRF-Token` header (see
 │   ├── backup.py, instance.py  # Backups, one process per data directory
 │   ├── https.py                # HTTPS for the local network (Caddy)
 │   ├── access.py               # Which repositories a user may see
+│   ├── github_setup.py         # Creates the GitHub App with one click
 │   ├── pr_watcher.py           # Finds pull requests by asking GitHub (outgoing only)
 │   ├── control_apis.py         # Scan queue and workflow
 │   ├── scanners.py             # Checkout and scanner execution (untrusted input!)
@@ -63,6 +64,7 @@ API calls need a session cookie and, for changes, the `X-CSRF-Token` header (see
 │   ├── vulnerabilities.py      # Follows findings over all scans: fixed, assigned, accepted
 │   ├── inventory.py            # Package list (SBOM), CycloneDX export
 │   ├── usage.py                # Looks for imports of each package (untrusted input!)
+│   ├── exploits.py             # Attack data: CISA KEV and EPSS, in exploits.db
 │   ├── compliance.py           # Evidence report for SOC 2 and ISO 27001
 │   ├── sample.py               # Sample data from sample/data.json.gz
 │   ├── assistant.py            # Private AI, own network only
@@ -93,6 +95,7 @@ API calls need a session cookie and, for changes, the `X-CSRF-Token` header (see
 | `sats` | OpenGrep | Static code analysis |
 | `sbom` | Trivy | Vulnerable dependencies |
 | `secret` | TruffleHog | Secret scanning |
+| `config` | Trivy (`trivy-config` in results) | Docker, Terraform, Kubernetes, Helm, CloudFormation. No network! |
 | `snyk` | Snyk | Code and dependencies, needs `SNYK_TOKEN` |
 
 A tool that is missing (`skipped`) or fails (`failed`) does not stop the others, but marks the scan incomplete.
@@ -116,7 +119,7 @@ A tool that is missing (`skipped`) or fails (`failed`) does not stop the others,
 
 ## PR Scanning (Automated)
 
-`pr_watcher.py` asks GitHub for open pull requests every `PR_CHECK_SECONDS` and queues a scan of `refs/pull/N/head` for each new commit or target branch, verified against the announced commit. The app must keep working without any incoming connection. The webhook is optional.
+`pr_watcher.py` asks GitHub for open pull requests every `PR_CHECK_SECONDS` and queues a scan of `refs/pull/N/head` for each new commit or target branch, verified against the announced commit. The app must keep working without any incoming connection. A scan in which a tool failed is repeated after 35 minutes, 3 attempts in total. The webhook is optional.
 
 The merge base is scanned too, and `findings.mark_new()` sets `new` on what the pull request adds. Without a comparison every finding counts.
 
@@ -144,7 +147,7 @@ Accepted false positives do not count. One comment per pull request is updated. 
 
 ## GitHub App Authentication
 
-Credentials are entered in Settings and stored encrypted, or read from `.env` (`GITHUB_APP_ID`, `GITHUB_PRIVATE_KEY`). `repos.get_repo_token()` returns the token of the installation that covers a repository.
+`github_setup.py` creates the App with GitHub's manifest flow: the browser takes the permissions to GitHub and returns to `/github/app-created` with a code that is exchanged once for the key. `state` ties it to the admin's session, and a connected App is never replaced this way. Credentials can also be entered in Settings. They are stored encrypted, or read from `.env` (`GITHUB_APP_ID`, `GITHUB_PRIVATE_KEY`). `repos.get_repo_token()` returns the token of the installation that covers a repository.
 
 Permissions: contents read, commit statuses write, pull requests write.
 
@@ -169,7 +172,7 @@ The app runs on Linux or inside WSL. Use `scanners.run_scanner()` for every tool
 }
 ```
 
-Severities: `CRITICAL`, `HIGH`, `MEDIUM`, `LOW`. Categories: `code`, `dependencies`, `secrets`. Suppression is applied when results are read, not stored.
+Severities: `CRITICAL`, `HIGH`, `MEDIUM`, `LOW`. Categories: `code`, `dependencies`, `secrets`, `config`. Suppression is applied when results are read, not stored.
 
 ---
 
@@ -195,7 +198,8 @@ sqlite3 virtual_plumber.db "SELECT scan_id, scan_status, summary FROM scan_histo
 9. **Usage is a hint.** `not_found` may sort and filter, never hide, close or lower a severity. When in doubt, `usage.py` says `unknown`.
 10. **The AI stays private.** Only loopback and private addresses, no secrets in questions, answers are shown as text and nothing acts on them.
 11. **Sample data never counts as evidence.** Check `sample.is_sample()` where numbers leave the app.
-12. **Keep the PDF manual current.** Every new feature gets its text, user story and picture in `docs/manual-source/`, then run `make.sh` there.
+12. **Attack data sorts, it never changes a severity.** Download complete lists, never ask a service about single vulnerabilities.
+13. **Keep the PDF manual current.** Every new feature gets its text, user story and picture in `docs/manual-source/`, then run `make.sh` there.
 
 ---
 
@@ -223,10 +227,10 @@ See `.env.example`. `COMPANY_NAME` sets the branding.
 | `/api/sbom`, `/package`, `/export` | GET | All, scoped |
 | `/api/vulnerabilities/<id>/explain` | POST | All, scoped |
 | `/api/compliance`, `/report` | GET | Admin |
-| `/api/sample-data`, `/api/settings/ai` | POST | Admin |
+| `/api/sample-data`, `/api/settings/ai`, `/api/settings/exploits` | POST | Admin |
 | `/api/activity`, `/api/activity/users` | GET | Admin |
 | `/api/backup` | POST | Admin |
-| `/api/settings`, `/github`, `/pr-scan`, `/schedule`, `/deadlines`, `/network` | GET, POST | Admin |
+| `/api/settings`, `/github`, `/github/app`, `/pr-scan`, `/schedule`, `/deadlines`, `/network` | GET, POST | Admin |
 | `/github/webhook` | POST | HMAC signature, optional |
 
 ---

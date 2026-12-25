@@ -6,6 +6,7 @@ Self-hosted security dashboard for GitHub repositories. It scans branches and pu
 |------|------|-------|
 | `sats` | OpenGrep | Insecure code patterns |
 | `sbom` | Trivy | Dependencies with known vulnerabilities, and the list of all packages |
+| `config` | Trivy | Unsafe settings in Docker, Terraform, Kubernetes, Helm and CloudFormation files |
 | `secret` | TruffleHog | Passwords, keys and tokens |
 | `snyk` | Snyk (optional, needs a token) | Code and dependency issues |
 
@@ -35,15 +36,15 @@ It appears on every page, in exported reports, commit statuses and pull request 
 
 ## Connect GitHub
 
-1. Create a GitHub App with these repository permissions: **Contents** read, **Commit statuses** read and write, **Pull requests** read and write. Turn its webhook off.
-2. Install the App on your repositories.
-3. In the dashboard, open **Settings** and enter the App ID and private key.
+Sign in and select **Connect GitHub**. GitHub asks you twice: to create the App, and to choose its repositories. The key is stored encrypted by itself.
+
+For an organisation, use **Settings → Connect GitHub** and enter its name. To use an App you created yourself, enter its App ID and private key in **Settings**. It needs these repository permissions: **Contents** read, **Commit statuses** read and write, **Pull requests** read and write. No webhook is needed.
 
 ### Nothing is exposed to the internet
 
 The dashboard only makes outgoing connections, so it can stay on a private network. It asks GitHub for new and updated pull requests every 2 minutes (`PR_CHECK_SECONDS`). Pull requests last updated before the first check are left alone until they change.
 
-It connects to GitHub, and Trivy downloads its vulnerability database and looks up Java dependencies at Maven Central (`TRIVY_OFFLINE=true` stops the lookups). Your code stays on the machine unless you enter a Snyk token, which sends code to Snyk.
+It connects to GitHub, and Trivy downloads its vulnerability database and looks up Java dependencies at Maven Central (`TRIVY_OFFLINE=true` stops the lookups). Once a day it downloads two public lists of attacked vulnerabilities. Your code stays on the machine unless you enter a Snyk token, which sends code to Snyk.
 
 If GitHub can reach your server, a webhook to `/github/webhook` with a secret of at least 16 characters makes scans start immediately. It is optional and refuses every request until a secret is set.
 
@@ -79,6 +80,8 @@ The default branch of every repository is scanned every night at 02:00 once GitH
 Exact versions come from lock files. The page names files that could not be listed completely, such as a `package.json` without a lock file. Development packages are included and marked.
 
 Each scan also looks for imports of every package in the code. Packages without one are marked **No use found** and listed after the others of the same severity. This is a hint, not proof: nothing is hidden or closed because of it. It works for JavaScript, Python, Go and Rust; for Java, Ruby and PHP only a found import is reported.
+
+Vulnerabilities that are used in real attacks come first. Two public lists are downloaded once a day for this: CISA KEV and EPSS. They change the order, not the severity, and can be turned off under **Settings → Attack data**.
 
 ## Try it without GitHub
 
@@ -130,3 +133,11 @@ pytest
 ```
 
 The tests use a temporary directory and stand-in scanners, so they need neither GitHub nor the real tools.
+
+## License
+
+Copyright (C) 2026 Param Jani
+
+Virtual Plumber is free software under the [GNU Affero General Public License, version 3](LICENSE) only (`AGPL-3.0-only`). You may use, change and share it. If you share a changed version, or let others use it over a network, you must offer them its source code under the same license. It comes without any warranty.
+
+`setup.sh` downloads the scanners and the OpenGrep rules from their own projects. They are not part of this repository and have their own licenses. The license of the rules does not allow selling a product or service whose value comes mainly from them.

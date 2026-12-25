@@ -1,7 +1,7 @@
 // Scan result page.
 'use strict';
 
-const CATEGORY_NAMES = { code: 'Code', dependencies: 'Dependencies', secrets: 'Secrets' };
+const CATEGORY_NAMES = { code: 'Code', dependencies: 'Dependencies', secrets: 'Secrets', config: 'Configuration' };
 const PAGE_SIZE = 100;
 
 function findingBody(f) {

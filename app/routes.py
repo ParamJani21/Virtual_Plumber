@@ -2,12 +2,15 @@
 
 import hashlib
 import hmac
+import json
+import secrets
+import time
 
-from flask import Blueprint, abort, current_app, g, jsonify, redirect, render_template, request, url_for
+from flask import Blueprint, abort, current_app, g, jsonify, redirect, render_template, request, session, url_for
 
 from auth.decorators import require_admin, require_role
 from auth.utils import get_audit_log_users, get_audit_logs, log_audit_event
-from modules import assistant, backup, https, sample, sandbox, scheduler, settings
+from modules import assistant, backup, exploits, github_setup, https, sample, sandbox, scheduler, settings
 from modules.access import can_see, visible_filter
 from modules.control_apis import ScanRejected, delete_scan, queue_repositories, queue_scan
 from modules.fp_manager import pending_count
@@ -16,7 +19,7 @@ from modules.overview import get_overview_data
 from modules.pr_scan_handler import SCANNED_ACTIONS, handle_pull_request, parse_pull_request
 from modules.ratelimit import RateLimiter
 from modules.repos import (
-    GitHubError, find_repository, get_repositories, get_repository_branches, get_repository_stats,
+    GitHubError, clear_caches, find_repository, get_repositories, get_repository_branches, get_repository_stats,
 )
 from modules.scanners import find_tool, tool_availability
 from modules.vulnerabilities import get_fix_days
@@ -28,7 +31,7 @@ from validators.input_validators import (
 bp = Blueprint('main', __name__)
 
 webhook_failures = RateLimiter(limit=30, window_seconds=60)
-CATEGORIES = ('code', 'dependencies', 'secrets')
+CATEGORIES = ('code', 'dependencies', 'secrets', 'config')
 
 
 def _error(message, status=400):
@@ -230,7 +233,7 @@ def api_settings():
                     'snyk_installed': bool(find_tool('snyk')), 'isolation': sandbox.level(),
                     'schedule': {**scheduler.get_schedule(), 'next_run': next_run.isoformat() if next_run else None},
                     'backup': backup.public_info(), 'fix_days': get_fix_days(), 'ai': assistant.get_settings(),
-                    'sample_loaded': sample.loaded(), 'https': _https_info()})
+                    'sample_loaded': sample.loaded(), 'exploits': exploits.info(), 'https': _https_info()})
 
 
 def _https_info():
@@ -288,6 +291,42 @@ def api_backup():
         return _error(str(e), 500)
     log_audit_event(action='BACKUP_CREATED', resource_type='backup', resource_id=name)
     return jsonify({'status': 'success', 'message': f'Created {name}'})
+
+
+@bp.route('/api/settings/github/app', methods=['POST'])
+@require_admin
+def api_create_github_app():
+    """First step of creating the GitHub App: what the browser sends to GitHub."""
+    if settings.github_connected():
+        return _error('A GitHub App is already connected', 409)
+    organisation = text_field(require_object(request.get_json()), 'organisation', 100)
+    state = secrets.token_urlsafe(32)
+    action, manifest = github_setup.form(request.host_url.rstrip('/'), organisation, state)
+    session['github_setup'] = [state, int(time.time())]
+    return jsonify({'action': action, 'manifest': json.dumps(manifest)})
+
+
+@bp.route('/github/app-created')
+@require_admin
+def github_app_created():
+    """GitHub sends the browser here. `state` proves that this browser asked for it."""
+    state, started = session.pop('github_setup', None) or ['', 0]
+    if not state or not hmac.compare_digest(request.args.get('state', '').encode(), state.encode()) \
+            or time.time() - started > github_setup.VALID_SECONDS or settings.github_connected():
+        return redirect(url_for('main.dashboard') + '#settings?github=expired')
+    try:
+        slug = github_setup.finish(request.args.get('code', ''))
+    except (GitHubError, InputError) as e:
+        current_app.logger.error('The GitHub App could not be connected: %s', e)
+        return redirect(url_for('main.dashboard') + '#settings?github=failed')
+    log_audit_event(action='GITHUB_APP_CREATED', resource_type='settings', new_value={'app': slug})
+    return redirect(github_setup.install_url(slug))
+
+
+@bp.route('/github/app-installed')
+def github_app_installed():
+    clear_caches()
+    return redirect(url_for('main.dashboard') + '#repositories')
 
 
 @bp.route('/api/settings/github', methods=['POST'])

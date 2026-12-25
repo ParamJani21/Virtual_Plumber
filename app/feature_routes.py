@@ -1,4 +1,4 @@
-"""Compliance evidence, sample data and the private AI assistant."""
+"""Compliance evidence, sample data, attack data and the private AI assistant."""
 
 import hashlib
 
@@ -8,7 +8,7 @@ from auth.decorators import require_admin
 from auth.utils import log_audit_event
 from models.database import db
 from models.vulnerability import Vulnerability
-from modules import assistant, compliance, sample, vulnerabilities
+from modules import assistant, compliance, exploits, sample, vulnerabilities
 from validators.input_validators import InputError, bool_field, require_object, text_field
 
 features_bp = Blueprint('features', __name__, url_prefix='/api')
@@ -70,6 +70,24 @@ def change_sample_data():
     sample.remove()
     log_audit_event(action='SAMPLE_DATA_REMOVED', resource_type='settings')
     return jsonify({'status': 'success', 'message': 'Sample data removed'})
+
+
+# ------------------------------------------------------------- Attack data
+
+@features_bp.route('/settings/exploits', methods=['POST'])
+@require_admin
+def save_exploits():
+    on, old = bool_field(require_object(request.get_json()), 'enabled'), exploits.enabled()
+    exploits.set_enabled(on)
+    if on != old:
+        log_audit_event(action='ATTACK_DATA_UPDATED', resource_type='settings', old_value={'enabled': old}, new_value={'enabled': on})
+    if not on:
+        return jsonify({'status': 'success', 'message': 'Attack data is off'})
+    try:
+        known, _ = exploits.update()
+    except exploits.ExploitDataError as e:
+        return jsonify({'status': 'error', 'message': str(e)}), 502
+    return jsonify({'status': 'success', 'message': f'Updated. {known} vulnerabilities are known to be used in attacks'})
 
 
 # ------------------------------------------------------------ AI assistant

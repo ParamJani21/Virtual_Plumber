@@ -138,6 +138,18 @@ def merge_findings(repo, results):
             category='secrets', cwe=['CWE-798'],
             details={'trufflehog': {'detector': detector, 'verified': item['verified']}})
 
+    for item in results.get('trivy-config', []):
+        text = '\n\n'.join(t for t in (item['message'], item['description'], item['resolution'] and f"Fix: {item['resolution']}") if t)
+        # These files often contain passwords next to the reported line.
+        sensitive = _CREDENTIAL_RULE_RE.search(item['title'] + item['code'])
+        merger.add(
+            ('config', item['file'], item['line'], item['rule'], item['resource'], item['message']), 'trivy-config', item['rule'],
+            f"{item['resource']}:{item['message']}",
+            file=item['file'], line=item['line'], type='misconfiguration', title=item['title'][:200] or item['rule'],
+            message=text, severity=normalize_severity(item['severity']), category='config', cwe=[],
+            snippet='' if sensitive else item['code'][:600],
+            details={'trivy-config': {'check_id': item['rule'], 'kind': item['kind'], 'resource': item['resource'][:200]}})
+
     dependencies = [('trivy', i) for i in results.get('trivy', [])]
     dependencies += [('snyk', i) for i in results.get('snyk', []) if i['kind'] == 'dependency']
     same = {}  # one lock file can contain several vulnerable versions of a package

@@ -31,7 +31,7 @@ _PUBLISHED_PASSWORD = 'Securepass123@#'
 
 CONTENT_SECURITY_POLICY = '; '.join([
     "default-src 'none'", "script-src 'self'", "style-src 'self'", "img-src 'self' data:",
-    "font-src 'self'", "connect-src 'self'", "form-action 'self'", "base-uri 'none'",
+    "font-src 'self'", "connect-src 'self'", "form-action 'self' https://github.com", "base-uri 'none'",
     "frame-ancestors 'none'",
 ])
 

@@ -11,6 +11,7 @@ DATA_DIR = os.path.abspath(os.environ.get('VP_DATA_DIR') or ROOT_DIR)
 
 ENV_PATH = os.path.join(DATA_DIR, '.env')
 DB_PATH = os.path.join(DATA_DIR, 'virtual_plumber.db')
+EXPLOITS_PATH = os.path.join(DATA_DIR, 'exploits.db')  # downloaded again at any time, not backed up
 LOGS_DIR = os.path.join(DATA_DIR, 'logs')
 SCANS_DIR = os.path.join(LOGS_DIR, 'tool-output')
 TMP_DIR = os.path.join(DATA_DIR, 'tmp')

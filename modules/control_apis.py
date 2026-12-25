@@ -234,7 +234,7 @@ def run_scan(scan_id, owner, name, branch, scan_types, pr=None):
         baseline = None
         if pr and findings and get_pr_policy()['pr_new_only']:
             baseline = _compare_with_target(scan_id, owner, name, pr, scan_types, findings)
-        categories = {'secrets': 0, 'code': 0, 'dependencies': 0}
+        categories = {'secrets': 0, 'code': 0, 'dependencies': 0, 'config': 0}
         for finding in findings:
             categories[finding['category']] += 1
         result = {
@@ -256,6 +256,8 @@ def run_scan(scan_id, owner, name, branch, scan_types, pr=None):
                 'by_severity': count_by_severity(findings),
                 'by_category': categories,
                 'tool_breakdown': {t: info['findings'] for t, info in tools.items()},
+                # Worth another try. A tool that is not installed is not.
+                'retry': any(info['status'] in ('failed', 'partial') for info in tools.values()),
             },
             'findings': findings,
         }

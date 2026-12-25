@@ -3,11 +3,12 @@
 'use strict';
 
 const SEVERITIES = ['CRITICAL', 'HIGH', 'MEDIUM', 'LOW'];
-const TOOL_NAMES = { opengrep: 'OpenGrep', trivy: 'Trivy', trufflehog: 'TruffleHog', snyk: 'Snyk' };
+const TOOL_NAMES = { opengrep: 'OpenGrep', trivy: 'Trivy', 'trivy-config': 'Trivy configuration', trufflehog: 'TruffleHog', snyk: 'Snyk' };
 const SCAN_TYPES = [
   ['sats', 'Code analysis', 'OpenGrep finds insecure code patterns'],
   ['sbom', 'Dependencies', 'Trivy finds packages with known vulnerabilities'],
   ['secret', 'Secrets', 'TruffleHog finds passwords, keys and tokens'],
+  ['config', 'Configuration', 'Trivy finds unsafe settings in Docker, Terraform and Kubernetes files'],
   ['snyk', 'Snyk', 'Sends code to Snyk for code and dependency analysis'],
 ];
 const FP_STATUS = {
@@ -151,6 +152,11 @@ function fpStatus(status) {
 const USE = { used: 'Used in the code', unknown: 'Not known', not_found: 'No use found' };
 const useTag = use => use === 'not_found' && h('span', { class: 'tag', title: 'No import of this package was found in the code. Check it before you rely on this.' }, USE.not_found);
 const useText = (use, where) => use === 'used' ? ['Yes, imported in ', h('span', { class: 'mono' }, where)] : use === 'not_found' ? 'No import found in the code' : 'Not known';
+
+// Attack data: see modules/exploits.py
+const percent = p => (p >= 0.01 ? `${Math.round(p * 100)}%` : 'below 1%');
+const attackTag = v => (v.exploited ? h('span', { class: 'tag tag-bad', title: `Used in real attacks, listed by CISA since ${v.exploited}` }, 'Used in attacks')
+  : v.epss >= 0.1 && h('span', { class: 'tag tag-warn', title: 'Probability of an attack within 30 days (EPSS)' }, `Attack likely, ${percent(v.epss)}`));
 
 const emptyState = (title, text) => h('div', { class: 'empty' }, h('strong', {}, title), text);
 

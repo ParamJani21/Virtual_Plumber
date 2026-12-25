@@ -5,9 +5,10 @@ Only outgoing connections are made, so the dashboard can stay on a private
 network: no webhook, public address or tunnel is needed.
 """
 
+import json
 import logging
 import threading
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from models.database import AppSetting, ScanHistory, db
 from modules.env_config import env_config
@@ -19,6 +20,7 @@ from modules.settings import get_pr_policy
 logger = logging.getLogger(__name__)
 
 MAX_ATTEMPTS = 3
+RETRY_AFTER = timedelta(minutes=35)  # Maven Central blocks an address for 30 minutes
 _SINCE_KEY = 'pr_watch_since'
 _etags = {}  # repository -> (etag, pull requests); unchanged lists are free
 _stop = threading.Event()
@@ -55,15 +57,20 @@ def _open_pull_requests(repo):
 
 
 def _needs_scan(repo, pr):
-    states = [s for (s,) in db.session.query(ScanHistory.scan_status).filter(
+    scans = db.session.query(ScanHistory.scan_status, ScanHistory.summary, ScanHistory.completed_at).filter(
         ScanHistory.is_pr_scan.is_(True), ScanHistory.repo_owner == repo['owner'],
         ScanHistory.repo_name == repo['name'], ScanHistory.pr_number == pr['number'],
         ScanHistory.commit_sha == pr['sha'],
         # A new target branch changes which findings are new.
-        ScanHistory.pr_base_ref == pr['base_ref'])]
-    if any(s in ('completed', 'deleted') or s in ACTIVE_STATES for s in states):
+        ScanHistory.pr_base_ref == pr['base_ref']).order_by(ScanHistory.id).all()
+    if not scans:
+        return True
+    if len(scans) >= MAX_ATTEMPTS or any(s.scan_status == 'deleted' or s.scan_status in ACTIVE_STATES for s in scans):
         return False
-    return len(states) < MAX_ATTEMPTS  # retry failures, but not forever
+    last = scans[-1]
+    if last.scan_status == 'completed':  # again only if a scanner did not finish
+        return bool(json.loads(last.summary or '{}').get('retry')) and last.completed_at < datetime.utcnow() - RETRY_AFTER
+    return True
 
 
 def check_once():

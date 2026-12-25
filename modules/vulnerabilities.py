@@ -18,6 +18,7 @@ from datetime import date, datetime, timedelta
 from models.database import AppSetting, User, db
 from models.false_positive import FalsePositiveRecord
 from models.vulnerability import Vulnerability, VulnerabilityEvent
+from modules import exploits
 from modules.access import can_see, visible_filter
 from modules.findings import SEVERITIES, count_by_severity, normalize_severity, novelty_key, version_key
 from modules.fp_manager import PENDING, is_suppressed, load_suppressions
@@ -217,9 +218,10 @@ def _items(user, *conditions):
         FalsePositiveRecord.status.in_(PENDING))}
     names = dict(db.session.query(User.id, User.username).all())
     today, output = date.today(), []
-    for row in db.session.query(*(getattr(Vulnerability, c) for c in _COLUMNS)).filter(*conditions):
-        if not visible(row.repository):
-            continue
+    rows = [r for r in db.session.query(*(getattr(Vulnerability, c) for c in _COLUMNS)).filter(*conditions) if visible(r.repository)]
+    attacks = exploits.lookup(r.advisory for r in rows)
+    for row in rows:
+        attack = attacks.get(row.advisory) or {}
         status = _status(row, suppressions)
         due = None
         if status in ACTIVE and days[row.severity]:
@@ -230,6 +232,7 @@ def _items(user, *conditions):
             'title': row.title, 'file': row.file, 'line': row.line, 'count': row.count, 'package': row.package,
             'installed': row.installed, 'fixed': row.fixed, 'advisory': row.advisory, 'dev': bool(row.dev),
             'use': (row.use or 'unknown') if row.package else None, 'used_in': row.used_in,
+            'exploited': attack.get('exploited'), 'ransomware': attack.get('ransomware', False), 'epss': attack.get('epss'),
             'branches': sorted(b for b, there in branches.items() if there),
             'status': status, 'fp_pending': row.fingerprint in pending,
             'first_seen': row.first_seen.isoformat(), 'opened_at': row.opened_at.isoformat(),
@@ -261,11 +264,12 @@ def _matches(item, filters, user):
             and (not assigned or item['assignee_id'] == (user.id if assigned == 'me' else None))
             and not (filters.get('scope') == 'production' and item['dev'])
             and (not filters.get('use') or item['use'] == filters['use'] or filters['use'] == 'possible' and item['use'] != 'not_found')
+            and (not filters.get('attacked') or item['exploited'] or filters['attacked'] == 'likely' and (item['epss'] or 0) >= exploits.LIKELY)
             and (filters.get('q') or '').lower() in text)
 
 
 def _order(item):
-    return (SEVERITIES.index(item['severity']), item['dev'], item['use'] == 'not_found', item['due'] or '9999', item['repository'].lower(),
+    return (not item['exploited'], SEVERITIES.index(item['severity']), item['dev'], item['use'] == 'not_found', item['due'] or '9999', item['repository'].lower(),
             item['file'], item['line'], item['id'])
 
 
@@ -287,6 +291,7 @@ def _summary(items):
     return {
         'severity': count_by_severity(active), 'active': len(active),
         'overdue': sum(i['overdue'] for i in active),
+        'exploited': sum(bool(i['exploited']) for i in active),
         'not_used': sum(i['use'] == 'not_found' for i in active),
         'unassigned': sum(i['assignee_id'] is None for i in active),
         'fixed_30_days': sum(i['fixed_at'] >= since(30) for i in fixed),
@@ -324,8 +329,10 @@ def _group(items, title):
     best = min(items, key=lambda i: ('used', 'unknown', 'not_found', None).index(i['use']))
     group = {
         'repository': first['repository'], 'category': first['category'], 'title': title,
-        'severity': first['severity'], 'counts': count_by_severity(items), 'size': len(items),
+        'severity': min((i['severity'] for i in items), key=SEVERITIES.index), 'counts': count_by_severity(items), 'size': len(items),
         'dev': all(i['dev'] for i in items), 'use': best['use'], 'used_in': best['used_in'],
+        'exploited': min((i['exploited'] for i in items if i['exploited']), default=None),
+        'ransomware': any(i['ransomware'] for i in items), 'epss': max((i['epss'] for i in items if i['epss'] is not None), default=None),
         'file': first['file'] if len({i['file'] for i in items}) == 1 else None,
         'files': len({i['file'] for i in items}), 'due': min((i['due'] for i in active if i['due']), default=None),
         'overdue': any(i['overdue'] for i in items), 'assignees': sorted({i['assignee'] for i in items if i['assignee']}),
@@ -348,7 +355,7 @@ def list_vulnerabilities(user, filters, grouped=True, page=1):
     items = sorted((i for i in everything if _matches(i, filters, user)), key=_order)
     if grouped:
         rows = sorted(_groups(items), key=lambda g: (
-            SEVERITIES.index(g['severity']), g['dev'], g['use'] == 'not_found', *(-g['counts'][s] for s in SEVERITIES), g['repository'].lower()))
+            not g['exploited'], SEVERITIES.index(g['severity']), g['dev'], g['use'] == 'not_found', *(-g['counts'][s] for s in SEVERITIES), g['repository'].lower()))
     else:
         rows = items
     pages = max(1, -(-len(rows) // PER_PAGE))

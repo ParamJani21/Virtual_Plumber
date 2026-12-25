@@ -112,6 +112,8 @@ def save_github_settings(app_id='', app_name='', private_key='', webhook_secret=
 
     current_id, current_key = get_github_app_credentials()
     changed = []
+    if app_id and app_id != current_id:
+        _set('github_app_slug', '')  # belonged to the other App
     if app_id or private_key:
         # Written as a pair so an ID is never combined with another app's key.
         new_id, new_key = app_id or current_id, private_key or current_key
@@ -135,6 +137,12 @@ def save_github_settings(app_id='', app_name='', private_key='', webhook_secret=
     return changed
 
 
+def save_github_app_slug(slug):
+    """The name of the App in addresses, for the link to choose repositories."""
+    _set('github_app_slug', slug)
+    db.session.commit()
+
+
 def public_settings():
     """What the settings page needs. Secrets are reported as set / not set."""
     try:
@@ -147,6 +155,8 @@ def public_settings():
     return {
         **get_pr_policy(),
         'github_app_id': app_id or '',
+        'github_app_slug': _get('github_app_slug') or '',
+        'connected': bool(app_id and private_key),
         'github_app_name': env_config.get_setting('GITHUB_APP_NAME'),
         'private_key_set': bool(private_key),
         'webhook_secret_set': bool(get_webhook_secret()),
