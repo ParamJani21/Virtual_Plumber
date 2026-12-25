@@ -29,7 +29,7 @@ footer { margin-top: 36px; border-top: 1px solid #e1e5eb; padding-top: 12px; }
   <tr><th>Scanned</th><td>{{ scan.timestamp }}</td></tr>
   {% if scan.commit %}<tr><th>Commit</th><td>{{ scan.commit }}</td></tr>{% endif %}
   <tr><th>Scan</th><td>{{ scan.scan_id }}</td></tr>
-  <tr><th>Included</th><td>{{ categories | join(', ') }}</td></tr>
+  <tr><th>Included</th><td>{{ categories | join(', ') | replace('config', 'configuration') }}</td></tr>
   {% for level in ['CRITICAL', 'HIGH', 'MEDIUM', 'LOW'] %}
   <tr><th>{{ level | capitalize }}</th><td>{{ findings | selectattr('severity', 'equalto', level) | list | length }}</td></tr>
   {% endfor %}

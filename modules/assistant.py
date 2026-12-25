@@ -148,7 +148,7 @@ def save_settings(url, model):
 
 def _question(v):
     """The facts about a vulnerability. Of secrets, no code is included."""
-    facts = [('Kind', {'dependencies': 'third-party package', 'secrets': 'credential in the code'}.get(v['category'], 'own code')),
+    facts = [('Kind', {'dependencies': 'third-party package', 'secrets': 'credential in the code', 'config': 'Docker, Terraform, Kubernetes or similar configuration'}.get(v['category'], 'own code')),
              ('Title', v['title']), ('Severity', v['severity']), ('Weakness', ', '.join(v.get('cwe') or [])), ('File', v['file'])]
     if v['line']:
         facts.append(('Line', v['line']))
@@ -156,7 +156,7 @@ def _question(v):
         use = {'used': f"the code imports it, or a package that needs it, in {v['used_in']}", 'not_found': 'no import was found in the code'}
         facts += [('Package', v['package']), ('Installed version', v['installed']), ('This problem is fixed in version', v['fixed'] or 'no fix available'),
                   ('Recommended version, which also fixes the other known problems', v['update_to'] if v['update_to'] != v['fixed'] else ''),
-                  ('Brought in by', ' -> '.join(v['introduced_by'])), ('Advisory', v['advisory']),
+                  ('Brought in by', ' -> '.join(v['introduced_by'])), ('Advisory', v['advisory']), ('Used in real attacks', 'yes, known since ' + v['exploited'] if v['exploited'] else ''),
                   ('Use', use.get(v['use'], 'not known')), ('Only for development', 'yes' if v['dev'] else 'no')]
     lines = [f'{name}: {str(value)[:500]}' for name, value in facts if value not in (None, '')]
     lines.append(f"Report of the scanner: {str(v.get('message') or '')[:2500]}")

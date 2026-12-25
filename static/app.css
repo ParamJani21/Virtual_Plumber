@@ -159,6 +159,7 @@ dl.facts dt { color: var(--muted); } dl.facts dd { margin: 0; overflow-wrap: any
 
 /* Compliance, sample data and AI */
 .banner { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between; margin-bottom: 18px; }
+.stack > .banner { margin-bottom: 0; }
 .empty .actions.center { justify-content: center; margin-top: 16px; }
 .inline { display: inline-flex; align-items: center; gap: 8px; color: var(--muted); }
 .top td { vertical-align: top; }

@@ -55,7 +55,7 @@ def handle_pull_request(repo, pr, action):
     admin = User.query.filter_by(role='admin').order_by(User.id).first()
     if admin is None:
         raise ScanRejected('No administrator exists yet')
-    scan_types = ['sats', 'sbom', 'secret'] + (['snyk'] if snyk_token() else [])
+    scan_types = ['sats', 'sbom', 'secret', 'config'] + (['snyk'] if snyk_token() else [])
     app = current_app._get_current_object()
     return queue_scan(app, admin.id, repo, pr['branch'], scan_types, pr=pr)
 

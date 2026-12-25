@@ -9,7 +9,7 @@ from modules.env_config import env_config
 READ_ALL = ['/api/vulnerabilities', '/api/vulnerabilities/export', '/api/sbom', '/api/sbom/export?format=csv',
             '/api/me', '/api/overview', '/api/repos', '/api/history', '/api/fp/requests', '/api/fp/pending-count', '/dashboard']
 ADMIN_ONLY = [
-    ('GET', '/api/compliance'), ('GET', '/api/compliance/report'), ('POST', '/api/sample-data'), ('POST', '/api/settings/ai'),
+    ('GET', '/api/compliance'), ('GET', '/api/compliance/report'), ('POST', '/api/sample-data'), ('POST', '/api/settings/ai'), ('POST', '/api/settings/exploits'),
     ('GET', '/api/settings/ai/models'),
     ('POST', '/api/settings/deadlines'), ('POST', '/api/settings/network'), ('GET', '/api/settings/network/certificate'),
     ('GET', '/api/settings'), ('POST', '/api/settings/github'), ('POST', '/api/settings/pr-scan'),

@@ -12,7 +12,7 @@
 ## Scanned code is untrusted
 
 - Tools run without a shell, with a minimal environment that holds none of the app's secrets.
-- Scanners run isolated (`modules/sandbox.py`): read-only checkout, no access to `.env`, the database, home folders or other scans, and no network for OpenGrep and TruffleHog.
+- Scanners run isolated (`modules/sandbox.py`): read-only checkout, no access to `.env`, the database, home folders or other scans, and no network for OpenGrep, TruffleHog and the configuration check of Trivy.
 - Nothing from the repository is executed: git hooks, filters, submodules and symlinks are off, and no packages are installed. `SNYK_ALLOW_BUILD=true` lifts this for Snyk.
 - Scanner settings and ignore markers inside a repository are disregarded, so a pull request cannot hide its own findings.
 - Pull requests are scanned at the exact commit GitHub announced, including those from forks.
@@ -26,6 +26,7 @@
 - With the office network turned on, Caddy serves HTTPS to the network and passes requests on through a socket only this user can open. The app's own port stays on 127.0.0.1 and does not trust forwarded addresses. Certificates are created locally or supplied by you.
 - The app opens no tunnel and needs no public address. Pull requests are found with outgoing requests to GitHub.
 - The private AI is off by default. Only loopback and private addresses are accepted, checked on every request after the name is resolved, without proxies or redirects. It gets the scanner report and up to 1,500 characters of the code around a finding, but no code for found secrets. Repository text in the question is marked as data. The answer is shown as plain text and nothing acts on it.
+- Attack data (CISA KEV, EPSS) is downloaded as complete lists, so the servers do not learn which vulnerabilities are present. Incomplete or unknown answers are refused and the old lists stay.
 - A strict Content Security Policy forbids inline and third-party scripts. The frontend never builds HTML from strings.
 
 ## Known limits
@@ -40,6 +41,8 @@
 - Hostile code can try to influence what the private AI says about it. Never accept a risk or a false positive because of an AI answer.
 - An AI server on another computer is reached without encryption if its address starts with `http://`.
 - The check for unused packages reads imports only. Code that loads packages in another way is not seen, so "No use found" is a hint.
+- The configuration check reads files only, not running systems. Terraform modules from other servers are not followed.
+- Not being marked as used in attacks does not mean that a vulnerability is harmless.
 - Accounts can be locked on purpose by someone who knows a username.
 
 ## Upgrading from an earlier version

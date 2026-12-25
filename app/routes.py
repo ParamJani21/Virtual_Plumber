@@ -7,7 +7,7 @@ from flask import Blueprint, abort, current_app, g, jsonify, redirect, render_te
 
 from auth.decorators import require_admin, require_role
 from auth.utils import get_audit_log_users, get_audit_logs, log_audit_event
-from modules import assistant, backup, https, sample, sandbox, scheduler, settings
+from modules import assistant, backup, exploits, https, sample, sandbox, scheduler, settings
 from modules.access import can_see, visible_filter
 from modules.control_apis import ScanRejected, delete_scan, queue_repositories, queue_scan
 from modules.fp_manager import pending_count
@@ -28,7 +28,7 @@ from validators.input_validators import (
 bp = Blueprint('main', __name__)
 
 webhook_failures = RateLimiter(limit=30, window_seconds=60)
-CATEGORIES = ('code', 'dependencies', 'secrets')
+CATEGORIES = ('code', 'dependencies', 'secrets', 'config')
 
 
 def _error(message, status=400):
@@ -230,7 +230,7 @@ def api_settings():
                     'snyk_installed': bool(find_tool('snyk')), 'isolation': sandbox.level(),
                     'schedule': {**scheduler.get_schedule(), 'next_run': next_run.isoformat() if next_run else None},
                     'backup': backup.public_info(), 'fix_days': get_fix_days(), 'ai': assistant.get_settings(),
-                    'sample_loaded': sample.loaded(), 'https': _https_info()})
+                    'sample_loaded': sample.loaded(), 'exploits': exploits.info(), 'https': _https_info()})
 
 
 def _https_info():

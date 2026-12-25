@@ -5,8 +5,8 @@ const STATES = {
   open: ['Open', 'tag-warn'], in_progress: ['In progress', 'tag-info'], accepted: ['Risk accepted', ''],
   false_positive: ['False positive', ''], fixed: ['Fixed', 'tag-ok'],
 };
-const KINDS = { code: 'Code', dependencies: 'Dependencies', secrets: 'Secrets' };
-const NO_FILTERS = { status: 'active', severity: '', category: '', repository: '', scope: '', use: '', assigned: '', q: '', group: '1', page: 1 };
+const KINDS = { code: 'Code', dependencies: 'Dependencies', secrets: 'Secrets', config: 'Configuration' };
+const NO_FILTERS = { status: 'active', severity: '', category: '', repository: '', scope: '', use: '', attacked: '', assigned: '', q: '', group: '1', page: 1 };
 let vulnerabilityFilter = { ...NO_FILTERS };
 
 const stateTag = status => h('span', { class: `tag ${STATES[status][1]}` }, STATES[status][0]);
@@ -73,6 +73,8 @@ async function vulnerabilityDialog(id) {
         v.package && fact('Really used', h('span', {}, useText(v.use, v.used_in))),
         fact('Used through', v.introduced_by.length > 1 && v.introduced_by.join(' → ')),
         v.advisory && fact('Advisory', advisory ? h('a', { href: advisory, target: '_blank', rel: 'noopener noreferrer' }, v.advisory) : v.advisory),
+        fact('Attacks', v.exploited ? h('span', {}, attackTag(v), ` Listed by CISA since ${day(v.exploited)}`, v.ransomware && ', also used by ransomware')
+          : v.epss !== null && `Probability within 30 days: ${percent(v.epss)}`),
         fact('CWE', (v.cwe || []).join(', ')),
         fact('Found by', (v.sources || []).map(s => TOOL_NAMES[s] || s).join(', ')),
         fact('First seen', day(v.first_seen)), v.due && fact('Fix by', dueText(v)), fact('Assigned to', v.assignee)),
@@ -148,7 +150,7 @@ async function vulnerabilities() {
   const openButton = (v, text) => h('button', { class: 'btn-link break', type: 'button', onclick: e => busy(e.target, () => vulnerabilityDialog(v.id)) }, text);
   const itemRow = (v, inGroup) => h('tr', {},
     h('td', {}, pick([v.id], `Select ${v.title}`)), h('td', {}, severityLabel(v.severity)),
-    h('td', {}, openButton(v, v.title), h('div', { class: 'muted small mono break' }, inGroup && v.package ? v.advisory : place(v)),
+    h('td', {}, openButton(v, v.title), ' ', attackTag(v), h('div', { class: 'muted small mono break' }, inGroup && v.package ? v.advisory : place(v)),
       !inGroup && h('div', { class: 'muted small' }, v.repository)),
     h('td', { class: 'break' }, v.package ? v.fixed || 'No fix yet' : '–'),
     h('td', {}, stateTag(v.status), v.fp_pending && h('div', { class: 'muted small' }, 'Under review')),
@@ -160,7 +162,7 @@ async function vulnerabilities() {
       g.size > g.items.length && h('p', { class: 'panel-body muted small' }, `The first ${g.items.length} of ${g.size} are shown. The checkbox above selects all.`));
     const details = h('details', { class: 'finding group', open: opened.has(i) },
       h('summary', {}, pick(g.ids, `Select all: ${groupHeading(g)}`), severityLabel(g.severity),
-        h('span', {}, h('span', { class: 'title' }, groupHeading(g)), ' ', devTag(g.dev), ' ', useTag(g.use), g.major && [' ', h('span', { class: 'tag tag-warn', title: 'The first number of the version changes, so check for incompatible changes' }, 'Major update')],
+        h('span', {}, h('span', { class: 'title' }, groupHeading(g)), ' ', devTag(g.dev), ' ', useTag(g.use), ' ', attackTag(g), g.major && [' ', h('span', { class: 'tag tag-warn', title: 'The first number of the version changes, so check for incompatible changes' }, 'Major update')],
           h('div', { class: 'muted small break' }, groupText(g))),
         h('span', { class: 'group-side' }, severityCounts(g.counts), g.due && dueText(g), g.assignees.length > 0 && h('span', { class: 'muted small' }, g.assignees.join(', ')))));
     if (opened.has(i)) details.append(body());
@@ -179,6 +181,8 @@ async function vulnerabilities() {
         stat('Overdue', s.overdue, `${s.unassigned} without an owner`), stat('Fixed in 30 days', s.fixed_30_days, s.days_to_fix === null ? null : `${s.days_to_fix} days on average`)),
       h('div', { class: 'toolbar' }, h('span', {}, data.groups ? `${plural(data.rows, 'task')} for ${data.total === 1 ? '1 vulnerability' : `${data.total} vulnerabilities`}` : `${data.total === 1 ? '1 vulnerability' : `${data.total} vulnerabilities`}`),
         h('span', { class: 'actions' }, count, canScan && change, report)),
+      s.exploited > 0 && !f.attacked && h('div', { class: 'notice notice-bad banner' }, h('span', {}, `${s.exploited === 1 ? '1 open vulnerability is' : `${s.exploited} open vulnerabilities are`} used in real attacks. Fix ${s.exploited === 1 ? 'it' : 'them'} first.`),
+        h('button', { class: 'btn btn-small', type: 'button', onclick: () => attackFilter.show('known') }, 'Show')),
       s.not_used > 0 && !f.use && h('p', { class: 'muted small hint' }, `${s.not_used} open ones are in packages without an import in the code. They are listed after the others of the same severity. `,
         h('button', { class: 'btn-link small', type: 'button', onclick: () => useFilter.show('not_found') }, 'Show them')),
       panel(null, !rows.length ? emptyState(filtered ? 'Nothing matches' : 'No open vulnerabilities', filtered ? 'Change the filters to see more.' : data.repositories.length ? 'The latest scans are clean.' : 'They appear here after the first scan of a branch.')
@@ -197,10 +201,12 @@ async function vulnerabilities() {
     redraw();
   }
   const set = (key, value) => { f[key] = value; f.page = 1; load().catch(e => toast(e.message, true)); };
-  let useSelect = null;
+  let useSelect = null, attackSelect = null;
+  const attackFilter = { show: value => { attackSelect.value = value; set('attacked', value); } };
   const useFilter = { show: value => { useSelect.value = value; set('use', value); } };
   await load();
   const pickFilter = (key, label, options) => select(key, options, f[key], { 'aria-label': label, onchange: e => set(key, e.target.value) });
+  attackSelect = pickFilter('attacked', 'Attacks', [['', 'Attacked or not'], ['known', 'Used in attacks'], ['likely', 'Used in attacks or likely']]);
   useSelect = pickFilter('use', 'Used in the code', [['', 'Used or not'], ['used', 'Used in the code'], ['possible', 'Used or not known'], ['not_found', 'No use found']]);
   const search = h('input', { type: 'search', placeholder: 'Search package, advisory, title or file', 'aria-label': 'Search vulnerabilities', value: f.q });
   search.addEventListener('input', debounce(() => set('q', search.value)));
@@ -214,7 +220,7 @@ async function vulnerabilities() {
       pickFilter('severity', 'Severity', [['', 'All severities'], ...SEVERITIES.map(x => [x, titleCase(x)])]),
       pickFilter('category', 'Kind', [['', 'All kinds'], ...Object.entries(KINDS)]),
       pickFilter('scope', 'Development packages', [['', 'With development packages'], ['production', 'Without development packages']]),
-      useSelect,
+      attackSelect, useSelect,
       pickFilter('repository', 'Repository', [['', 'All repositories'], ...repositories]),
       pickFilter('assigned', 'Assigned to', [['', 'Anyone'], ['me', 'Assigned to me'], ['nobody', 'Not assigned']]),
       pickFilter('group', 'Layout', [['1', 'Grouped by fix'], ['0', 'One by one']])),

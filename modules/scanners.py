@@ -42,8 +42,7 @@ DEFAULT_RULES = ('generic,javascript,typescript,python,java,go,ruby,php,csharp,k
 # Files with which a repository could change what the scanners report.
 _SCANNER_CONFIG_RE = re.compile(
     r'\.(\w*grep|trivy|trufflehog|snyk|git)ignore|\.snyk|trivy(-secret)?\.ya?ml', re.I)
-_IGNORE_MARKER = b'trufflehog:ignore'
-_IGNORE_MARKER_OFF = b'trufflehog_ignore'
+_IGNORE_MARKER_RE = re.compile(rb'(trufflehog|trivy|tfsec|cfsec):ignore', re.I)
 
 
 class ScannerError(Exception):
@@ -225,9 +224,9 @@ def _neutralise(repo_dir):
                 continue
             with open(path, 'rb') as f:
                 content = f.read()
-            if _IGNORE_MARKER in content:
+            if _IGNORE_MARKER_RE.search(content):
                 with open(path, 'wb') as f:
-                    f.write(content.replace(_IGNORE_MARKER, _IGNORE_MARKER_OFF))
+                    f.write(_IGNORE_MARKER_RE.sub(rb'\1_ignore', content))
                 removed.append(os.path.relpath(path, repo_dir) + ' (inline ignore)')
     if removed:
         logger.info('Disregarding %d scanner setting(s) in the repository: %s',
@@ -380,6 +379,40 @@ def run_trivy(workdir):
     return results
 
 
+def run_trivy_config(workdir):
+    """Docker, Terraform, Kubernetes, Helm and CloudFormation files.
+
+    Runs without network: these files can name modules on any server, which
+    Trivy would download. The checks are part of Trivy.
+    """
+    argv = [_require('trivy'), 'fs', '--scanners', 'misconfig', '--format', 'json', '--quiet', '--timeout', '15m',
+            '--skip-check-update', '--disable-telemetry', '--skip-version-check', CHECKOUT_DIR]
+    report = _parse_json(run_scanner(argv, workdir, 1200), 'trivy')
+    if not isinstance(report, dict):
+        raise ScannerError('trivy returned invalid output')
+    results = []
+    for target in report.get('Results') or []:
+        for item in target.get('Misconfigurations') or []:
+            if item.get('Status', 'FAIL') != 'FAIL':
+                continue
+            cause = item.get('CauseMetadata') or {}
+            lines = (cause.get('Code') or {}).get('Lines') or []
+            results.append({
+                'file': _relative(target.get('Target')),
+                'line': cause.get('StartLine') or 0,
+                'kind': str(target.get('Type') or ''),
+                'rule': str(item.get('ID') or 'unknown'),
+                'title': str(item.get('Title') or ''),
+                'message': str(item.get('Message') or ''),
+                'description': str(item.get('Description') or '').strip(),
+                'resolution': str(item.get('Resolution') or '').strip(),
+                'resource': str(cause.get('Resource') or ''),
+                'severity': item.get('Severity') or 'UNKNOWN',
+                'code': '\n'.join(str(line.get('Content') or '') for line in lines if line.get('IsCause')),
+            })
+    return results
+
+
 # Lock files are parsed. The others make Snyk run the project's own build tool,
 # which executes code from the repository.
 _SNYK_STATIC = ('package-lock.json', 'yarn.lock', 'Gemfile.lock')
@@ -450,6 +483,7 @@ SCANNERS = {
     'sats': ('opengrep', run_opengrep),
     'sbom': ('trivy', run_trivy),
     'secret': ('trufflehog', run_trufflehog),
+    'config': ('trivy-config', run_trivy_config),
     'snyk': ('snyk', run_snyk),
 }
 
@@ -459,6 +493,7 @@ def tool_availability():
     return {
         'opengrep': bool(find_tool('opengrep') and opengrep_rule_dirs()),
         'trivy': bool(find_tool('trivy')),
+        'trivy-config': bool(find_tool('trivy')),
         'trufflehog': bool(find_tool('trufflehog')),
         'snyk': bool(find_tool('snyk') and snyk_token()),
     }

@@ -165,7 +165,7 @@ _OWNER_RE = re.compile(r'[A-Za-z0-9](?:[A-Za-z0-9_-]{0,98})')
 _REPO_RE = re.compile(r'[A-Za-z0-9._-]{1,100}')
 _SCAN_ID_RE = re.compile(r'[A-Za-z0-9][A-Za-z0-9_-]{0,99}')
 _SHA_RE = re.compile(r'[0-9a-f]{40}(?:[0-9a-f]{24})?')
-SCAN_TYPES = ('sats', 'sbom', 'secret', 'snyk')
+SCAN_TYPES = ('sats', 'sbom', 'secret', 'config', 'snyk')
 
 
 def is_valid_owner(value):

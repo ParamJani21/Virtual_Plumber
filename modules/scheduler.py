@@ -9,6 +9,7 @@ from datetime import datetime, timedelta
 
 from auth.utils import log_audit_event
 from models.database import AppSetting, User, db
+from modules import exploits
 from modules.backup import BackupError, backup_due, create_backup
 from modules.control_apis import queue_repositories
 from modules.repos import GitHubError, get_repositories
@@ -21,7 +22,7 @@ logger = logging.getLogger(__name__)
 FREQUENCIES = ('off', 'daily', 'weekly')
 RETRY_SECONDS = 600
 _KEY, _LAST_KEY = 'scan_schedule', 'scan_schedule_last'
-_DEFAULT = {'frequency': 'daily', 'time': '02:00', 'weekday': 0, 'scan_types': ['sats', 'sbom', 'secret']}
+_DEFAULT = {'frequency': 'daily', 'time': '02:00', 'weekday': 0, 'scan_types': ['sats', 'sbom', 'secret', 'config']}
 _retry_at = {}
 _stop = threading.Event()
 
@@ -105,7 +106,7 @@ def _attempt(name, function):
         return
     try:
         function()
-    except (GitHubError, BackupError) as e:
+    except (GitHubError, BackupError, exploits.ExploitDataError) as e:
         logger.warning('%s failed, trying again in 10 minutes: %s', name, e)
         _retry_at[name] = time.monotonic() + RETRY_SECONDS
     except Exception:
@@ -117,6 +118,7 @@ def _run(app):
     while not _stop.is_set():
         with app.app_context():
             _attempt('Backup', lambda: create_backup() if backup_due() else None)
+            _attempt('Attack data', lambda: exploits.update() if exploits.due() else None)
             _attempt('Scheduled scan', lambda: run_due_scans(app))
         _stop.wait(30)
 
