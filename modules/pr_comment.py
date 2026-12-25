@@ -1,90 +1,55 @@
-"""
-GitHub PR Comment Integration
-Posts brief scan results to PR as comments
+"""Pull request comments.
+
+Comments carry counts only: file names and scanner messages could reveal
+secrets to anyone who can read the pull request.
 """
 
-import requests
 import logging
+
+from modules.branding import company_name, markdown_safe
+from modules.repos import GitHubError, repo_request
 
 logger = logging.getLogger(__name__)
 
-
-def post_pr_comment(repo_owner, repo_name, pr_number, body):
-    """
-    Post a comment to a PR
-    """
-    from app import create_app
-    from modules.repos import get_installations, get_installation_token
-    
-    app = create_app()
-    
-    try:
-        with app.app_context():
-            installations = get_installations()
-            if not installations:
-                logger.error('No GitHub App installations found')
-                return False
-            
-            inst_token = get_installation_token(installations[0])
-            if not inst_token:
-                logger.error('No installation token available')
-                return False
-            
-            logger.info(f'Posting PR comment to {repo_owner}/{repo_name}#{pr_number}')
-            
-            url = f'https://api.github.com/repos/{repo_owner}/{repo_name}/issues/{pr_number}/comments'
-            
-            headers = {
-                'Authorization': f'token {inst_token}',
-                'Accept': 'application/vnd.github.v3+json',
-                'User-Agent': 'VIRTUAL_PLUMBER/1.0'
-            }
-            
-            payload = {'body': body}
-            
-            response = requests.post(url, json=payload, headers=headers, timeout=10)
-            
-            if response.status_code == 201:
-                logger.info(f'PR comment posted successfully to {repo_owner}/{repo_name}#{pr_number}')
-                return True
-            else:
-                logger.error(f'Failed to post PR comment: {response.status_code} - {response.text}')
-                return False
-    except Exception as e:
-        logger.exception(f'Exception posting PR comment: {e}')
-        return False
+SEVERITIES = ('CRITICAL', 'HIGH', 'MEDIUM', 'LOW')
 
 
-def generate_scan_summary_comment(findings, scan_id=None):
-    """
-    Generate a brief markdown comment with scan results
-    """
-    if not findings:
-        return "## 🔍 Security Scan Complete\n\n✅ No security issues found!"
-    
-    severity_order = ['CRITICAL', 'HIGH', 'MEDIUM', 'LOW']
-    counts = {s: 0 for s in severity_order}
-    for f in findings:
-        sev = f.get('severity', 'LOW').upper()
-        if sev in counts:
-            counts[sev] += 1
-    
-    lines = [
-        "## 🔍 VIRTUAL_PLUMBER Security Scan Results",
-        "",
-        "### Summary",
-        f"| Severity | Count |",
-        f"|:---------|------:|"
-    ]
-    
-    for sev in severity_order:
-        if counts[sev] > 0:
-            lines.append(f"| **{sev}** | {counts[sev]} |")
-    
-    lines.append("")
-    lines.append("---")
-    if scan_id:
-        lines.append(f"*Scan ID: `{scan_id}`*")
-    lines.append("*Powered by VIRTUAL_PLUMBER*")
-    
+def publish_pr_comment(owner, name, pr_number, body, comment_id=None):
+    """Update our earlier comment, or add one. Returns its id, or None."""
+    attempts = [('POST', f'/issues/{int(pr_number)}/comments', 201)]
+    if comment_id:  # someone may have deleted it on GitHub
+        attempts.insert(0, ('PATCH', f'/issues/comments/{int(comment_id)}', 200))
+    status = None
+    for method, path, expected in attempts:
+        try:
+            response = repo_request(method, owner, name, path, json={'body': body})
+        except GitHubError as e:
+            logger.error('Could not comment on %s/%s#%s: %s', owner, name, pr_number, e)
+            return None
+        status = response.status_code
+        if status == expected:
+            new_id = response.json().get('id')
+            return new_id if type(new_id) is int else comment_id
+        if status != 404:
+            break
+    logger.error('GitHub rejected the comment on %s/%s#%s: %s', owner, name, pr_number, status)
+    return None
+
+
+def build_summary_comment(counts, tool_status, scan_id, sha, blocked=False, existing=0, compared=False):
+    lines = [f'## {markdown_safe(company_name())} security scan', '']
+    if blocked:
+        lines += ['**This pull request was closed because it exceeds the allowed severity threshold.**', '']
+    if sum(counts.values()):
+        lines += [f"| Severity | {'New findings' if compared else 'Findings'} |", '|:--|--:|']
+        lines += [f'| {s.title()} | {counts[s]} |' for s in SEVERITIES if counts[s]]
+    else:
+        lines.append('No new security issues.' if compared and existing else 'No security issues found.')
+    if existing:
+        lines += ['', f'{existing} finding(s) were already in the target branch and do not count here.']
+    not_run = [f'{tool} ({info["status"]})' for tool, info in tool_status.items()
+               if info['status'] != 'completed']
+    if not_run:
+        lines += ['', f'Not complete: {", ".join(not_run)}. This result does not fully cover these checks.']
+    lines += ['', f'<sub>Commit `{sha[:7]}` · Scan `{scan_id}` · Details are in the security dashboard.</sub>']
     return '\n'.join(lines)

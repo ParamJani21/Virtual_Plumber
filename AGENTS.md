@@ -2,14 +2,14 @@
 
 ## Project Overview
 
-**VIRTUAL_PLUMBER** is a Flask-based security scanning orchestration dashboard for GitHub repositories. It automates security scans by integrating multiple security tools (OpenGrep, Slither, Trivy, TruffleHog) and provides a web dashboard for managing scans and viewing results. 
+**VIRTUAL_PLUMBER** is a Flask-based security scanning orchestration dashboard for GitHub repositories. It automates security scans by integrating multiple security tools (OpenGrep, Trivy, TruffleHog, Snyk) and provides a web dashboard for managing scans and viewing results. 
 
 ## WE ARE USING THE OPENGREP, SO DON"T EVER MENTION THE SEMGREP...!
 
 ### Key Capabilities
 - **GitHub App Integration** - Authenticate and scan repositories via GitHub App
-- **SATS (Static Analysis)** - OpenGrep + Slither for security vulnerability detection
-- **SBOM (Software Bill of Materials)** - Trivy for generating SBOM (CycloneDX format)
+- **SATS (Static Analysis)** - OpenGrep for security vulnerability detection
+- **SBOM (Software Bill of Materials)** - Trivy for vulnerable dependencies
 - **Secret Scanning** - TruffleHog for detecting exposed secrets, tokens, and credentials
 - **Selectable Scan Types** - Choose which scans to run (SATS, SBOM, SECRET, or any combination)
 - **Automated PR Scanning** - Automatically scans pull requests when opened/updated
@@ -18,123 +18,119 @@
 - **Scan History** - View and manage past scan results
 - **Export Reports** - Generate HTML reports of scan findings
 
-**Not a library.** Flask web app with Python business logic. No tests, CI, or build process.
+**Not a library.** Flask web app with Python business logic and a plain JavaScript frontend. No build step.
 
 ---
 
 ## Quick Start
 
 ```bash
-cd /mnt/e/onlydash_VIRTUAL_PLUMBER/VIRTUAL_PLUMBER
-python3 run.py
-# Dashboard at http://localhost:5000
-# ngrok tunnel auto-created if NGROK_OAUTH_TOKEN configured
+./start.sh              # installs what is missing, then http://localhost:5000
+venv/bin/pip install -r requirements-dev.txt && venv/bin/pytest
 ```
 
-### API - Single Scan
-```bash
-curl -X POST http://localhost:5000/api/repos/scan \
-  -H "Content-Type: application/json" \
-  -d '{"repo_id":"123","repo_name":"my-repo","repo_owner":"my-org","repo_url":"...","repo_branch":"main","scan_types":["sats","sbom","secret"]}'
-```
-
-### API - Scan All Repos
-```bash
-curl -X POST http://localhost:5000/api/repos/scan-all \
-  -H "Content-Type: application/json" \
-  -d '{"scan_types":["sats","sbom","secret"]}'
-```
+API calls need a session cookie and, for changes, the `X-CSRF-Token` header (see `static/common.js:api`).
 
 ---
 
 ## File Structure
 
 ```
-VIRTUAL_PLUMBER/
-├── run.py                      # Flask app entry point
-├── requirements.txt             # Python dependencies
-├── .env                        # Configuration (tokens, secrets)
+├── start.sh, setup.sh          # Install (pinned, checksummed tools in .tools/bin) and start
+├── run.py                      # Starts waitress, pull request watcher, update check
+├── .env                        # Settings and secrets (see .env.example)
 ├── app/
-│   ├── __init__.py             # App factory, DB init, auth config
-│   ├── routes.py               # Dashboard + API endpoints
-│   ├── templates/              # HTML templates
-│   └── static/
-│       ├── dashboard.js        # Frontend JavaScript
-│       └── styles.css          # Styles
+│   ├── __init__.py             # App factory, headers, DB upgrade, first admin
+│   ├── routes.py               # Pages, scans, history, settings, webhook
+│   ├── auth_routes.py          # Login, logout, change password
+│   ├── user_routes.py          # User management
+│   ├── fp_routes.py            # False positive API
+│   ├── vulnerability_routes.py # Vulnerabilities and SBOM API
+│   └── feature_routes.py       # Compliance, sample data, private AI
+├── auth/
+│   ├── decorators.py           # Default-deny access control, CSRF, require_role
+│   └── utils.py                # Sessions, audit log
 ├── modules/
-│   ├── control_apis.py         # Core scan workflow
-│   ├── repos.py                # GitHub App JWT auth, repo fetching
-│   ├── history.py              # Scan history data
-│   ├── pr_scan_handler.py      # PR scan orchestration
-│   ├── github_status.py        # GitHub status checks
-│   ├── pr_comment.py           # PR comment posting
-│   ├── settings.py             # Settings management
-│   └── env_config.py           # Environment config
-├── models/
-│   └── database.py             # SQLAlchemy models
-├── logs/
-│   ├── app.log                 # Application logs
-│   └── tool-output/{scan_id}/  # Scan results
-│       ├── merged.json         # Combined findings
-│       ├── opengrep.json       # Static analysis results
-│       ├── truffle.json        # Secret scan results
-│       └── trivy.json          # SBOM results
-└── tmp/                        # Cloned repos (auto-cleaned)
+│   ├── sandbox.py, landlock_exec.py   # Scanner isolation
+│   ├── scheduler.py            # Scheduled scans, daily backups
+│   ├── backup.py, instance.py  # Backups, one process per data directory
+│   ├── https.py                # HTTPS for the local network (Caddy)
+│   ├── access.py               # Which repositories a user may see
+│   ├── pr_watcher.py           # Finds pull requests by asking GitHub (outgoing only)
+│   ├── control_apis.py         # Scan queue and workflow
+│   ├── scanners.py             # Checkout and scanner execution (untrusted input!)
+│   ├── findings.py             # Merges scanner output, severities
+│   ├── vulnerabilities.py      # Follows findings over all scans: fixed, assigned, accepted
+│   ├── inventory.py            # Package list (SBOM), CycloneDX export
+│   ├── usage.py                # Looks for imports of each package (untrusted input!)
+│   ├── compliance.py           # Evidence report for SOC 2 and ISO 27001
+│   ├── sample.py               # Sample data from sample/data.json.gz
+│   ├── assistant.py            # Private AI, own network only
+│   ├── history.py, overview.py # Read stored results
+│   ├── pr_scan_handler.py      # Pull request scans and gating
+│   ├── github_status.py, pr_comment.py, repos.py   # GitHub API
+│   ├── fp_manager.py           # False positive workflow and suppression
+│   ├── settings.py             # Settings and encrypted credentials
+│   ├── branding.py             # COMPANY_NAME
+│   ├── env_config.py           # .env reader and writer
+│   ├── log_safety.py, ratelimit.py, paths.py
+├── models/                     # SQLAlchemy models
+├── utils/                      # Encryption, fingerprints
+├── validators/                 # Input validation
+├── templates/, static/         # Frontend: app.css, common.js, one script per page
+├── tests/
+├── logs/app.log
+├── logs/tool-output/{scan_id}/merged.json
+└── tmp/                        # Checkouts, removed after each scan
 ```
 
 ---
 
 ## Scan Types
 
-| Type | Tool | Description | Failure Behavior |
-|------|------|-------------|-------------------|
-| `sats` | OpenGrep + Slither | Static code analysis | **Blocks workflow** |
-| `sbom` | Trivy | Software Bill of Materials (CycloneDX) | Non-blocking |
-| `secret` | TruffleHog | Secret scanning | Non-blocking |
+| Type | Tool | Description |
+|------|------|-------------|
+| `sats` | OpenGrep | Static code analysis |
+| `sbom` | Trivy | Vulnerable dependencies |
+| `secret` | TruffleHog | Secret scanning |
+| `snyk` | Snyk | Code and dependencies, needs `SNYK_TOKEN` |
 
-Frontend shows modal with checkboxes to select which scans to run.
+A tool that is missing (`skipped`) or fails (`failed`) does not stop the others, but marks the scan incomplete.
 
 ---
 
-## Core Workflow (6 Steps)
+## Core Workflow
 
 ```
-1. CLONE    → Git clone via GitHub App token to /tmp/{owner}/{name}/
-2. SCANS    → Run selected tools based on scan_types parameter
-3. MERGE    → Combine findings in merge_findings()
-4. SAVE     → Store to logs/tool-output/{scan_id}/
-5. CLEANUP  → Remove cloned repo from /tmp/
+1. QUEUE    -> queue_scan() creates a ScanHistory row, a thread pool runs it
+2. CHECKOUT -> one commit into tmp/scan-*/repo, .git and scanner settings removed
+3. SCAN     -> the selected tools, one after another
+4. MERGE    -> findings.merge_findings()
+5. SAVE     -> logs/tool-output/{scan_id}/merged.json
+                (and sbom.json: all packages, branch scans only)
+6. CLEANUP  -> the checkout is always removed
+7. TRACK    -> vulnerabilities.record_scan() (branch scans only)
 ```
 
 ---
 
 ## PR Scanning (Automated)
 
-When PRs are opened or updated in GitHub, VIRTUAL_PLUMBER automatically:
+`pr_watcher.py` asks GitHub for open pull requests every `PR_CHECK_SECONDS` and queues a scan of `refs/pull/N/head` for each new commit or target branch, verified against the announced commit. The app must keep working without any incoming connection. The webhook is optional.
 
-1. Receives webhook event at `/github/webhook`
-2. Triggers background security scan (SATS/SBOM/SECRET)
-3. Sets GitHub status: `pending` → `success/failure`
-4. Posts findings summary as PR comment
-5. Displays results in dashboard History tab
+The merge base is scanned too, and `findings.mark_new()` sets `new` on what the pull request adds. Without a comparison every finding counts.
 
-### PR Webhook Events
-- **opened** - Triggers new scan
-- **reopened** - Triggers new scan
-- **synchronize** - Triggers re-scan with new commits
-- **closed** - Logs PR close (no scan)
+| Status | When |
+|--------|------|
+| `pending` | Scan running |
+| `failure` | New critical or high findings |
+| `error` | Scan failed, or a scanner did not run |
+| `success` | Everything ran, nothing new that is critical or high |
 
-### GitHub Status Check States
-```
-⏳ pending      → "Scanning for security vulnerabilities..."
-✅ success      → "Found 0 issues" (or "Found N issues")
-⚠️ neutral      → "Found N high/medium issues"
-❌ failure      → "N critical issues"
-```
+Accepted false positives do not count. One comment per pull request is updated. It lists counts only, never files or messages.
 
-### PR Comment Format
-Posts markdown table to PR:
-```
+---
+
 ## 🔍 VIRTUAL_PLUMBER Security Scan Results
 
 | Severity | File | Line | Finding |
@@ -148,224 +144,90 @@ Posts markdown table to PR:
 
 ## GitHub App Authentication
 
-### Configuration (.env)
-```env
-GITHUB_APP_ID=3056984
-GITHUB_APP_NAME=proeperthingthisis
-GITHUB_PRIVATE_KEY="-----BEGIN RSA PRIVATE KEY-----\n...\n-----END RSA PRIVATE KEY-----"
-GITHUB_WEBHOOK_SECRET=your_webhook_secret
-NGROK_OAUTH_TOKEN=your_ngrok_token
-```
+Credentials are entered in Settings and stored encrypted, or read from `.env` (`GITHUB_APP_ID`, `GITHUB_PRIVATE_KEY`). `repos.get_repo_token()` returns the token of the installation that covers a repository.
 
-### Key Points
-- `GITHUB_APP_ID` - GitHub App ID (e.g., 3056984)
-- `GITHUB_PRIVATE_KEY` - RSA private key (escaped `\n` in .env)
-- `GITHUB_WEBHOOK_SECRET` - HMAC secret for webhook signature verification
-- JWT expires after 5 minutes, repos.py handles token refresh
-
-### Permissions Required
-- `checks:write` - Create/update check runs
-- `contents:write` - Clone repositories
-- `pull_requests:write` - Post comments
-- `statuses:write` - Set commit status
+Permissions: contents read, commit statuses write, pull requests write.
 
 ---
 
-## WSL Execution
+## Running Tools
 
-All external tools (Git, Trivy, OpenGrep, TruffleHog) run via WSL on Windows:
-
-```python
-def run_wsl_command(command, cwd=None, timeout=300):
-    # Windows paths converted: C:\foo → /mnt/c/foo
-    # Use get_wsl_path() for Windows-to-WSL conversion
-```
-
-### Install Tools in WSL
-```bash
-# OpenGrep
-go install github.com/PatrickKhanz/owasp-gpt@latest
-
-# Slither
-pip install slither-analyzer
-
-# Trivy
-wsl wget https://github.com/aquasecurity/trivy/releases/download/v0.51.0/trivy_0.51.0_Linux-64bit.tar.gz -O /tmp/trivy.tar.gz
-wsl tar zxvf /tmp/trivy.tar.gz -C /usr/local/bin/
-
-# TruffleHog
-go install github.com/trufflesecurity/trufflehog/v3@latest
-
-# Verify
-wsl git --version
-wsl opengrep --version
-wsl trufflehog --version
-```
-
----
-
-## Key Modules
-
-### modules/control_apis.py
-- `trigger_scan()` - Main entry point, 6-step workflow
-- `clone_repository()` - Git clone with GitHub App auth
-- `run_opengrep_scan()` - Static analysis
-- `run_truffle_scan()` - Secret scanning
-- `run_trivy_scan()` - SBOM generation
-- `merge_findings()` - Combine results, remove duplicates
-- `save_scan_results()` - Write JSON files
-
-### modules/pr_scan_handler.py
-- `trigger_pr_scan()` - Create ScanHistory, start background thread
-- `_run_pr_scan_background()` - Execute scan, update status, post comment
-
-### modules/github_status.py
-- `set_github_status_check()` - Set commit status on PR
-
-### modules/pr_comment.py
-- `post_pr_comment()` - Post markdown comment to PR
-- `generate_scan_summary_comment()` - Format findings table
-
-### modules/repos.py
-- `get_installations()` - Get GitHub App installations
-- `get_installation_token()` - Get OAuth token for API calls
-- `get_repo_installation_id()` - Get installation ID for repo
+The app runs on Linux or inside WSL. Use `scanners.run_scanner()` for every tool that reads repository content (isolated), and `scanners.run_tool()` for other commands: argument list, no shell, minimal environment, timeout.
 
 ---
 
 ## Data Structures
 
-### merged.json
+`merged.json` holds `scan_id`, `timestamp`, `repo_owner`, `repo_name`, `repo_branch`, `commit`, `is_pr_scan`, `pr_number`, `baseline` (compared commit or null), `scan_types`, `tools` (status per tool), `summary` and `findings`.
+
 ```json
 {
-  "scan_id": "pr-42-20240115-143022",
-  "timestamp": "2024-01-15T14:30:22Z",
-  "repo_name": "my-repo",
-  "repo_owner": "my-org",
-  "repo_branch": "main",
-  "scan_source": "pr_webhook",
-  "is_pr_scan": true,
-  "pr_number": 42,
-  "pr_title": "Add authentication feature",
-  "pr_head_ref": "refs/pull/42/head",
-  "scan_types": ["sats", "sbom", "secret"],
-  "summary": {
-    "total_unique": 5,
-    "by_severity": {"CRITICAL": 1, "MEDIUM": 2, "LOW": 2},
-    "by_category": {"secrets": 2, "code": 3},
-    "tool_breakdown": {"opengrep": 3, "trufflehog": 2, "trivy": 0}
-  },
-  "findings": [...]
+  "id": "1", "file": "app/views.py", "line": 5, "type": "code_issue",
+  "title": "Subprocess Shell True", "message": "...", "severity": "HIGH",
+  "category": "code", "cwe": ["CWE-78"], "sources": ["opengrep"],
+  "snippet": "...", "fingerprint": "...", "details": {}
 }
 ```
 
-### Finding Format
-```json
-{
-  "id": "1",
-  "file": "csai_key.pem",
-  "line": 1,
-  "type": "private_key",
-  "title": "Detected Private Key",
-  "message": "Private Key detected...",
-  "severity": "CRITICAL",
-  "category": "secrets",
-  "cwe": ["CWE-798"],
-  "sources": ["opengrep", "trufflehog"]
-}
-```
+Severities: `CRITICAL`, `HIGH`, `MEDIUM`, `LOW`. Categories: `code`, `dependencies`, `secrets`. Suppression is applied when results are read, not stored.
 
 ---
 
 ## Debugging
 
-### View Logs
 ```bash
 tail -f logs/app.log
-```
-
-### Check Scan Results
-```bash
-ls logs/tool-output/{scan_id}/
-cat logs/tool-output/{scan_id}/merged.json
-```
-
-### Test API
-```bash
-curl http://localhost:5000/api/history
-curl http://localhost:5000/api/overview
-```
-
-### Check Database
-```bash
-sqlite3 virtual_plumber.db "SELECT * FROM scan_history ORDER BY created_at DESC LIMIT 5;"
-```
-
-### Test Webhook Manually
-```bash
-SECRET="your_webhook_secret"
-PAYLOAD='{"zen":"Design for failure."}'
-SIGNATURE="sha256=$(echo -n "$PAYLOAD" | openssl dgst -sha256 -hmac "$SECRET" -hex | cut -d' ' -f2)"
-
-curl -X POST http://localhost:5000/github/webhook \
-  -H "Content-Type: application/json" \
-  -H "X-Hub-Signature-256: $SIGNATURE" \
-  -H "X-GitHub-Event: ping" \
-  -d "$PAYLOAD"
+sqlite3 virtual_plumber.db "SELECT scan_id, scan_status, summary FROM scan_history ORDER BY id DESC LIMIT 5;"
 ```
 
 ---
 
-## Common Pitfalls
+## Rules for Changes
 
-1. **WSL paths** - Always use `get_wsl_path()` for Windows-to-WSL conversion
-2. **Token expiration** - JWT expires after 5 minutes, handled by repos.py
-3. **RSA key format** - `.env` uses escaped `\n`, restored by env_config.py
-4. **Trivy SBOM only** - Uses `trivy sbom --format cyclonedx`, not vulnerability scans
-5. **Missing tools** - Scan continues but marks tool as `skipped`
-6. **No tests** - Verify via API and `logs/tool-output/` output
-7. **Webhook signature** - Must match between GitHub and .env
-
----
-
-## Configuration Checklist
-
-- [x] Python dependencies installed: `pip install -r requirements.txt`
-- [x] GitHub App created with required permissions
-- [x] `.env` configured with App ID, private key, webhook secret
-- [x] ngrok token configured for public webhook access (optional)
-- [x] Security tools installed in WSL
-- [x] GitHub webhook configured in App settings
-- [x] Webhook URL set to: `https://your-ngrok-url.ngrok.io/github/webhook`
+1. **New routes are private.** Add `require_role` where viewers must not go. Never add to `PUBLIC_ENDPOINTS` without a reason.
+2. **Check ownership, not just the role**, and answer 404 outside the user's scope. Anything about a repository goes through `modules/access.py`.
+3. **Repository content is hostile**: names, files, PR titles and scanner output.
+4. **Frontend**: build elements with `h()`. No `innerHTML`, inline scripts, inline styles or `onclick` attributes, the CSP blocks them.
+5. **Never store or log a found secret** or a credential.
+6. **A failed scanner is not a clean result.** It must not mark a vulnerability as fixed either. `partial` means Trivy could not resolve Maven projects.
+7. **Call `create_app()` once**, it runs startup cleanup. Background code receives the app.
+8. **Show the company with `branding.company_name()`**, never a fixed name.
+9. **Usage is a hint.** `not_found` may sort and filter, never hide, close or lower a severity. When in doubt, `usage.py` says `unknown`.
+10. **The AI stays private.** Only loopback and private addresses, no secrets in questions, answers are shown as text and nothing acts on them.
+11. **Sample data never counts as evidence.** Check `sample.is_sample()` where numbers leave the app.
+12. **Keep the PDF manual current.** Every new feature gets its text, user story and picture in `docs/manual-source/`, then run `make.sh` there.
 
 ---
 
 ## Environment Variables
 
-| Variable | Required | Description |
-|----------|----------|-------------|
-| `GITHUB_APP_ID` | Yes | GitHub App ID |
-| `GITHUB_APP_NAME` | Yes | GitHub App name |
-| `GITHUB_PRIVATE_KEY` | Yes | RSA private key (escaped `\n`) |
-| `GITHUB_WEBHOOK_SECRET` | Yes | HMAC secret for webhook verification |
-| `NGROK_OAUTH_TOKEN` | No | For auto-creating public tunnel |
-| `FLASK_SECRET_KEY` | No | For session security (auto-generated if missing) |
+See `.env.example`. `COMPANY_NAME` sets the branding.
 
 ---
 
 ## API Endpoints
 
-| Endpoint | Method | Description |
-|----------|--------|-------------|
-| `/` | GET | Dashboard |
-| `/api/overview` | GET | Dashboard stats |
-| `/api/history` | GET | Scan history |
-| `/api/history/<scan_id>` | GET | Scan details |
-| `/api/repos` | GET | List repositories |
-| `/api/repos/scan` | POST | Trigger single scan |
-| `/api/repos/scan-all` | POST | Trigger all repos scan |
-| `/api/settings` | GET/POST | App settings |
-| `/github/webhook` | POST | GitHub webhook receiver |
+| Endpoint | Method | Role |
+|----------|--------|------|
+| `/api/me`, `/api/overview`, `/api/repos` | GET | All |
+| `/api/history`, `/api/history/<scan_id>`, `/api/export-report` | GET | All |
+| `/api/history/delete` | POST | Admin |
+| `/api/branches/<repo_id>` | GET | Operator, admin |
+| `/api/repos/scan`, `/api/repos/scan-all` | POST | Operator, admin |
+| `/api/users`, `/api/users/<id>` | GET, POST, PUT, DELETE | Operator, admin |
+| `/api/fp/requests`, `/api/fp/requests/<id>` | GET, POST | All, scoped |
+| `/api/fp/requests/<id>/approve`, `/reject` | POST | Operator, admin |
+| `/api/fp/requests/<id>/revert` | POST | Admin |
+| `/api/vulnerabilities`, `/<id>`, `/export` | GET | All, scoped |
+| `/api/vulnerabilities/update` | POST | All: comment. Operator, admin: assign, state. Admin: accept risk |
+| `/api/sbom`, `/package`, `/export` | GET | All, scoped |
+| `/api/vulnerabilities/<id>/explain` | POST | All, scoped |
+| `/api/compliance`, `/report` | GET | Admin |
+| `/api/sample-data`, `/api/settings/ai` | POST | Admin |
+| `/api/activity`, `/api/activity/users` | GET | Admin |
+| `/api/backup` | POST | Admin |
+| `/api/settings`, `/github`, `/pr-scan`, `/schedule`, `/deadlines`, `/network` | GET, POST | Admin |
+| `/github/webhook` | POST | HMAC signature, optional |
 
 ---
 
@@ -395,43 +257,22 @@ creator = db.relationship('User', remote_side='User.id', backref=db.backref('cre
 When a viewer submits a false positive request, it is routed based on who created them:
 
 1. **Viewer's FP** → Goes to **their parent operator** (the operator who created them via `created_by_id`)
-2. **If viewer has no parent operator** → Falls back to the first operator in the DB, then first admin
+2. **If viewer has no parent operator** → Falls back to the first active operator who can see the repository, then first admin
 3. **Operator's FP** → Goes directly to `PENDING_ADMIN` (skips operator review, as before)
 4. **Admin's FP** → Immediately `APPROVED_FP` (as before)
 
-### Operator Scoping in FP Flow
-
-- **Review Queue** (`get_fp_review_queue`): Operators see only `PENDING_OPERATOR` FPs from **their own viewers**
-- **FP List** (`get_fp_requests`): Operators see FPs from their own viewers by default
-- **Pending Count** (`/api/fp/pending-count`): Operators count only their own viewers' pending FPs
-
 ### Enforcement Points
 
-- `modules/fp_manager.py:submit_fp_request()` — Assigns viewer FP to `viewer.creator` (their parent operator)
-- `modules/fp_manager.py:get_fp_review_queue()` — Filters `PENDING_OPERATOR` by operator's `created_users`
-- `modules/fp_manager.py:get_fp_requests()` — Default scope for operators shows their viewers' FPs
-- `app/fp_routes.py:fp_pending_count()` — Scopes pending count to operator's viewers
-- `app/routes.py:api_get_users()` — Operators see only admins + `created_by_id == current_user.id`
-- `app/routes.py:api_update_user()` — Operators can only edit viewers where `created_by_id == current_user.id`
-- `app/routes.py:api_delete_user()` — Operators can only delete viewers where `created_by_id == current_user.id`
+- `modules/fp_manager.py:_visible()` - which requests a user can see
+- `modules/fp_manager.py:_reviewable()` - which requests a user can decide on now
+- `modules/fp_manager.py:_assign_operator()` - routing of viewer requests
+- `app/user_routes.py:can_manage()` - who can edit or delete whom
+- `app/user_routes.py:ASSIGNABLE_ROLES` - who can assign which role
+
+Admins also review requests whose operator was deleted, disabled, demoted or can no longer see the repository.
 
 ---
 
 ## Auto-Update Feature
 
-On startup, `run.py` automatically checks if a newer version exists on the remote `origin/main`:
-
-1. **Fetch** - Runs `git fetch origin main`
-2. **Compare** - Compares local `HEAD` with `origin/main` via `rev-parse`
-3. **Prompt** - If behind, shows commit count and asks `[y/N]` to update
-4. **Update** - Stashes local changes, pulls latest code, restarts via `os.execv`
-
-Implemented in `run.py:290` - `check_for_updates()` function, called before `create_app()`.
-
-**Edge cases handled:**
-- No git available (FileNotFoundError) → silently skip
-- No network (TimeoutExpired) → logged warning, continue
-- Local changes ahead of remote → info message, no prompt
-- Already up-to-date → brief confirmation, no prompt
-- Pull failure → log error, continue with current version
-- User declines → skip, continue normally
+When started from a terminal, `run.py:check_for_updates()` offers to fast-forward to the latest `main`. It never discards local work: if a fast-forward is not possible, nothing changes.

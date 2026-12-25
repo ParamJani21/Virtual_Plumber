@@ -1,166 +1,101 @@
-# auth/decorators.py
 """
-Authentication decorators for protecting routes
+Authentication and authorization.
+
+Access is denied by default: `init_access_control` installs one hook that runs
+before every request and only lets PUBLIC_ENDPOINTS through without a valid
+session. `require_role` narrows individual routes further.
 """
 
+import hmac
+import secrets
 from functools import wraps
-from flask import session, jsonify, request, render_template
-from datetime import datetime
-from models.database import db, User, Session
+
+from flask import g, jsonify, redirect, request, session, url_for
+from werkzeug.exceptions import SecurityError
+
+from auth.utils import load_session_user, log_audit_event
+
+# Reachable without a session. Everything else needs one.
+PUBLIC_ENDPOINTS = frozenset({
+    'static', 'auth.login_page', 'auth.login', 'main.index', 'main.login_alias',
+    'main.github_webhook',
+})
+# Reachable while a password change is still pending.
+FIRST_LOGIN_ENDPOINTS = frozenset({
+    'static', 'auth.change_password_page', 'auth.change_password', 'auth.logout',
+})
+# Authenticated by HMAC signature instead of a cookie, so CSRF does not apply.
+CSRF_EXEMPT_ENDPOINTS = frozenset({'main.github_webhook'})
+
+SAFE_METHODS = frozenset({'GET', 'HEAD', 'OPTIONS'})
+ROLES = ('viewer', 'operator', 'admin')
 
 
-# Role hierarchy: admin > operator > viewer
-ROLE_LEVELS = {'admin': 3, 'operator': 2, 'viewer': 1}
+def _wants_json():
+    return request.path.startswith('/api/') or request.is_json
 
 
-def get_user_role_level(user):
-    """Get role level for a user"""
-    if not user:
-        return 0
-    return ROLE_LEVELS.get(user.role, 0)
+def _deny(status, message, code):
+    return jsonify({'status': 'error', 'error': message, 'message': message, 'code': code}), status
 
 
-def can_manage_users(user):
-    """Admin can manage all users, Operator can create viewers only"""
-    if not user:
-        return False
-    return user.role in ['admin', 'operator']
+def csrf_token():
+    """The CSRF token bound to this browser session."""
+    if 'csrf' not in session:
+        session['csrf'] = secrets.token_urlsafe(32)
+    return session['csrf']
 
 
-def can_create_user(user, target_role):
-    """Check if user can create another user with specific role"""
-    if not user:
-        return False
-    user_level = get_user_role_level(user)
-    target_level = ROLE_LEVELS.get(target_role, 0)
-    # Can only create users with role level <= your own
-    return user_level >= target_level and user_level >= 2
+def _csrf_ok():
+    sent = request.headers.get('X-CSRF-Token') or request.form.get('csrf_token') or ''
+    expected = session.get('csrf') or ''
+    return bool(expected) and hmac.compare_digest(sent.encode(), expected.encode())
 
 
-def can_manage_settings(user):
-    """Admin can manage settings, Operator and Viewer cannot"""
-    if not user:
-        return False
-    return user.role == 'admin'
+def init_access_control(app):
+    @app.before_request
+    def enforce_access():
+        if isinstance(request.routing_exception, SecurityError):
+            raise request.routing_exception  # a host name outside ALLOWED_HOSTS
+        endpoint = request.endpoint
+        g.current_user = None if endpoint == 'static' else load_session_user()
+        user = g.current_user
 
+        if user is None and endpoint not in PUBLIC_ENDPOINTS:
+            if _wants_json():
+                return _deny(401, 'Authentication required', 'AUTH_REQUIRED')
+            return redirect(url_for('auth.login_page'))
 
-def can_start_scan(user):
-    """Admin and Operator can start scans, Viewer cannot"""
-    if not user:
-        return False
-    return user.role in ['admin', 'operator']
+        if request.method not in SAFE_METHODS and endpoint not in CSRF_EXEMPT_ENDPOINTS:
+            if not _csrf_ok():
+                return _deny(403, 'Your session has expired. Reload the page and try again.', 'CSRF_FAILED')
 
-
-def can_export_report(user):
-    """All authenticated roles can export reports"""
-    return user is not None
-
-def require_login(f):
-    """
-    Decorator to require user to be logged in
-    Returns 401 if not authenticated
-    """
-    @wraps(f)
-    def decorated_function(*args, **kwargs):
-        # Check if user_id in session
-        if 'user_id' not in session:
-            if request.is_json or request.path.startswith('/api/'):
-                return jsonify({'error': 'Authentication required', 'code': 'AUTH_REQUIRED'}), 401
-            else:
-                # Redirect to login for HTML requests
-                return render_template('login.html', error='Please log in first'), 401
-        
-        try:
-            # Get user from database
-            user = User.query.get(session.get('user_id'))
-            
-            if not user or user.account_status == 'disabled':
-                session.clear()
-                if request.is_json or request.path.startswith('/api/'):
-                    return jsonify({'error': 'User not found or disabled'}), 401
-                else:
-                    return render_template('login.html', error='Your account is disabled'), 401
-            
-            # Validate session token if it exists
-            if 'session_token' in session:
-                session_record = Session.query.filter_by(
-                    session_token=session['session_token'],
-                    user_id=user.id
-                ).first()
-                
-                if not session_record or not session_record.is_valid():
-                    session.clear()
-                    if request.is_json or request.path.startswith('/api/'):
-                        return jsonify({'error': 'Session expired'}), 401
-                    else:
-                        return render_template('login.html', error='Your session has expired'), 401
-                
-                # Update last activity (best-effort, don't kill session on failure)
-                try:
-                    session_record.last_activity = datetime.utcnow()
-                    db.session.commit()
-                except Exception:
-                    db.session.rollback()
-        
-        except Exception as e:
-            if request.is_json or request.path.startswith('/api/'):
-                return jsonify({'error': 'Session validation failed'}), 401
-            else:
-                return render_template('login.html', error='Session validation failed'), 401
-        
-        return f(*args, **kwargs)
-    
-    return decorated_function
-
-
-def require_admin(f):
-    """
-    Decorator to require admin role
-    Must be used after @require_login
-    Returns 403 if user is not admin
-    """
-    @wraps(f)
-    def decorated_function(*args, **kwargs):
-        # First check if logged in (require_login decorator should be applied first)
-        if 'user_id' not in session:
-            return jsonify({'error': 'Authentication required'}), 401
-        
-        try:
-            user = User.query.get(session.get('user_id'))
-            
-            if not user or user.role != 'admin':
-                return jsonify({'error': 'Admin access required', 'code': 'FORBIDDEN'}), 403
-        
-        except Exception:
-            return jsonify({'error': 'Authorization check failed'}), 403
-        
-        return f(*args, **kwargs)
-    
-    return decorated_function
+        if user is not None and user.is_first_login and endpoint not in FIRST_LOGIN_ENDPOINTS:
+            if _wants_json():
+                return _deny(403, 'Change your password before continuing', 'PASSWORD_CHANGE_REQUIRED')
+            return redirect(url_for('auth.change_password_page'))
+        return None
 
 
 def require_role(*allowed_roles):
-    """
-    Decorator to require specific roles
-    Usage: @require_role('admin', 'operator')
-    """
+    """Restrict a route to the given roles."""
+    unknown = set(allowed_roles) - set(ROLES)
+    if unknown or not allowed_roles:
+        raise ValueError(f'Invalid roles: {allowed_roles}')
+
     def decorator(f):
         @wraps(f)
-        def decorated_function(*args, **kwargs):
-            if 'user_id' not in session:
-                return jsonify({'error': 'Authentication required'}), 401
-            
-            try:
-                user = User.query.get(session.get('user_id'))
-                
-                if not user or user.role not in allowed_roles:
-                    return jsonify({'error': f'Access denied. Required roles: {", ".join(allowed_roles)}'}), 403
-            
-            except Exception:
-                return jsonify({'error': 'Authorization check failed'}), 403
-            
+        def wrapper(*args, **kwargs):
+            user = g.get('current_user')
+            if user is None:
+                return _deny(401, 'Authentication required', 'AUTH_REQUIRED')
+            if user.role not in allowed_roles:
+                log_audit_event(action='ACCESS_DENIED', resource_type='authorization',
+                                resource_id=f'{request.method} {request.path}'[:255], status='failure')
+                return _deny(403, 'You do not have permission to do this', 'FORBIDDEN')
             return f(*args, **kwargs)
-        
-        return decorated_function
-    
+        return wrapper
     return decorator
+
+
+require_admin = require_role('admin')

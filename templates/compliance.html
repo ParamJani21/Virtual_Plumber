@@ -1,0 +1,82 @@
+{% macro when(value) %}{{ value[:16] | replace('T', ' ') if value else 'Never' }}{% endmacro %}
+{% macro cut(rows) %}{% if rows | length > e.max_rows %}<p class="notice">Only the first {{ e.max_rows }} of {{ rows | length }} are listed.</p>{% endif %}{% endmacro %}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
+<title>Compliance evidence · {{ e.start }} to {{ e.end }} · {{ company_name }}</title>
+<style>
+body { font: 14px/1.55 system-ui, "Segoe UI", sans-serif; color: #171b22; max-width: 1000px; margin: 40px auto; padding: 0 24px; }
+header { border-bottom: 2px solid #171b22; padding-bottom: 16px; margin-bottom: 24px; }
+h1 { font-size: 26px; margin: 4px 0; } h2 { font-size: 18px; margin: 34px 0 8px; break-after: avoid; } p { margin: 6px 0; }
+.muted { color: #5b6472; } .notice { background: #fff4dc; padding: 10px 14px; border-radius: 6px; } .sample { background: #fdecea; color: #b3261e; font-weight: 600; }
+table { border-collapse: collapse; width: 100%; } td, th { text-align: left; padding: 7px 14px 7px 0; vertical-align: top; border-bottom: 1px solid #e1e5eb; overflow-wrap: anywhere; }
+th { font-weight: 550; color: #5b6472; } tr { break-inside: avoid; } thead { display: table-header-group; }
+td.refs, td.short { white-space: nowrap; } td ul { margin: 0; padding-left: 16px; } td p { white-space: pre-wrap; margin: 0; }
+.problem { color: #7a4d00; } .state { font-weight: 600; white-space: nowrap; }
+footer { margin-top: 36px; border-top: 1px solid #e1e5eb; padding-top: 12px; }
+</style>
+</head>
+<body>
+<header>
+  <div class="muted">{{ company_name }}</div>
+  <h1>Compliance evidence</h1>
+  <div>{{ e.start }} to {{ e.end }} · {{ e.repository or 'All repositories' }}</div>
+</header>
+{% if e.sample %}<p class="notice sample">Made from sample data of a pretend company. This is not evidence.</p>{% endif %}
+<p>This report collects records of the security dashboard that support controls of SOC 2 (Trust Services Criteria) and ISO/IEC 27001:2022. It does not certify anything. Your auditor decides whether a control is met, and most controls also need evidence from outside this tool.</p>
+<p class="muted">Made on {{ when(e.generated) }} UTC by {{ user.username }}. All times are UTC. “Now” means the time the report was made.</p>
+
+<h2>Controls</h2>
+<table><thead><tr><th>Topic</th><th>SOC 2</th><th>ISO 27001</th><th>Records</th><th>State</th></tr></thead><tbody>
+{% for c in e.controls %}<tr><td><strong>{{ c.title }}</strong></td><td class="refs">{{ c.soc2 | join(', ') }}</td><td>{{ c.iso | join(', ') }}</td>
+<td><ul>{% for f in c.facts %}<li>{{ f }}</li>{% endfor %}{% for p in c.problems %}<li class="problem">{{ p }}</li>{% endfor %}</ul></td>
+<td class="state">{{ {'evidence': 'Records found', 'attention': 'Look at this', 'none': 'No records'}[c.state] }}</td></tr>{% endfor %}
+</tbody></table>
+{% if e.deleted_scans %}<p class="notice">Scans were deleted {{ e.deleted_scans }} time(s) in this period. They are missing from the numbers above. The list of changes below shows who did it.</p>{% endif %}
+
+<h2>Scans of each repository</h2>
+{% if e.repositories %}<table><thead><tr><th>Repository</th><th>Completed</th><th>Incomplete</th><th>Failed</th><th>Pull requests</th><th>First</th><th>Last</th></tr></thead><tbody>
+{% for r in e.repositories %}<tr><td>{{ r.name }}</td><td>{{ r.scans }}</td><td>{{ r.incomplete }}</td><td>{{ r.failed }}</td><td>{{ r.pull_requests }}</td><td class="short">{{ when(r.first) }}</td><td class="short">{{ when(r.last) }}</td></tr>{% endfor %}
+</tbody></table><p class="muted">Incomplete: at least one scanner did not finish. Such a scan never marks a vulnerability as fixed.</p>{% else %}<p>None.</p>{% endif %}
+
+<h2>Open past the deadline, now ({{ e.overdue | length }})</h2>
+{% if e.overdue %}{{ cut(e.overdue) }}<table><thead><tr><th>Severity</th><th>Problem</th><th>Repository</th><th>Found</th><th>Fix by</th><th>Assigned to</th></tr></thead><tbody>
+{% for v in e.overdue[:e.max_rows] %}<tr><td>{{ v.severity | capitalize }}</td><td>{{ v.title }}{% if v.package %}<div class="muted">{{ v.package }} {{ v.installed }}</div>{% endif %}</td><td>{{ v.repository }}</td><td class="short">{{ v.opened_at[:10] }}</td><td class="short">{{ v.due }}</td><td>{{ v.assignee or 'Nobody' }}</td></tr>{% endfor %}
+</tbody></table>{% else %}<p>None.</p>{% endif %}
+
+<h2>Fixed after the deadline in this period ({{ e.late | length }})</h2>
+{% if e.late %}{{ cut(e.late) }}<table><thead><tr><th>Severity</th><th>Problem</th><th>Repository</th><th>Fixed</th><th>Days</th><th>Allowed</th></tr></thead><tbody>
+{% for v in e.late[:e.max_rows] %}<tr><td>{{ v.severity | capitalize }}</td><td>{{ v.title }}</td><td>{{ v.repository }}</td><td class="short">{{ v.fixed_at[:10] }}</td><td>{{ v.days }}</td><td>{{ e.fix_days[v.severity] }}</td></tr>{% endfor %}
+</tbody></table><p class="muted">Compared with the deadlines that are set now.</p>{% else %}<p>None.</p>{% endif %}
+
+<h2>Accepted risks ({{ e.risks | length }})</h2>
+{% if e.risks %}{{ cut(e.risks) }}<table><thead><tr><th>Severity</th><th>Problem</th><th>Repository</th><th>Accepted</th><th>Reason</th></tr></thead><tbody>
+{% for r in e.risks[:e.max_rows] %}<tr><td>{{ r.severity | capitalize }}</td><td>{{ r.title }}{% if r.package %}<div class="muted">{{ r.package }}</div>{% endif %}{% if r.status != 'accepted' %}<div class="muted">Now: {{ r.status | replace('_', ' ') }}</div>{% endif %}</td><td>{{ r.repository }}</td><td class="short">{{ r.at[:10] }}<br>{{ r.by }}</td><td><p>{{ r.reason }}</p></td></tr>{% endfor %}
+</tbody></table>{% else %}<p>None.</p>{% endif %}
+
+<h2>False positives approved in this period ({{ e.false_positives | length }})</h2>
+{% if e.false_positives %}{{ cut(e.false_positives) }}<table><thead><tr><th>Finding</th><th>Repository</th><th>Requested by</th><th>Approved</th><th>Reason</th></tr></thead><tbody>
+{% for f in e.false_positives[:e.max_rows] %}<tr><td>{{ f.title | capitalize }}<div class="muted">{{ f.file }}</div></td><td>{{ f.repository }}</td><td>{{ f.requested_by }}</td><td class="short">{{ f.at[:10] }}<br>{{ f.approved_by }}</td><td><p>{{ f.reason }}</p></td></tr>{% endfor %}
+</tbody></table>{% else %}<p>None.</p>{% endif %}
+
+<h2>Package lists (SBOM), now</h2>
+{% if e.inventory %}<table><thead><tr><th>Repository</th><th>Branch</th><th>Packages</th><th>Made</th></tr></thead><tbody>
+{% for i in e.inventory %}<tr><td>{{ i.repository }}</td><td>{{ i.branch }}</td><td>{{ i.packages }}</td><td class="short">{{ when(i.at) }}</td></tr>{% endfor %}
+</tbody></table><p class="muted">The complete lists can be exported on the SBOM page.</p>{% else %}<p>None.</p>{% endif %}
+
+<h2>Accounts, now ({{ e.users | length }})</h2>
+<table><thead><tr><th>User</th><th>Role</th><th>State</th><th>Can see</th><th>Last sign-in</th></tr></thead><tbody>
+{% for u in e.users %}<tr><td>{{ u.username }}</td><td>{{ u.role | capitalize }}</td><td>{{ 'Active' if u.active else 'Disabled' }}</td><td>{{ u.access }}</td><td class="short">{{ when(u.last_login) }}</td></tr>{% endfor %}
+</tbody></table>
+
+<h2>Changes to accounts and settings in this period</h2>
+{% if e.changes %}{% if e.changes | length > e.max_rows %}<p class="notice">Only the newest {{ e.max_rows }} are listed. The page Activity shows all.</p>{% endif %}<table><thead><tr><th>Date</th><th>By</th><th>Change</th><th>Subject</th></tr></thead><tbody>
+{% for c in e.changes[:e.max_rows] %}<tr><td class="short">{{ when(c.at) }}</td><td>{{ c.by }}</td><td>{{ c.what }}</td><td>{{ c.subject }}</td></tr>{% endfor %}
+</tbody></table>{% else %}<p>None.</p>{% endif %}
+
+<footer class="muted">Confidential. Prepared by {{ company_name }}. The SHA-256 checksum of this file is recorded in the dashboard under Activity, so a later change to it can be noticed.</footer>
+</body>
+</html>

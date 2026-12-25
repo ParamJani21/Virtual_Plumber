@@ -1,81 +1,76 @@
-# utils/crypto_utils.py
 """
-Encryption/decryption utilities for storing sensitive credentials securely
-Uses Fernet (symmetric encryption) from cryptography library
+Encryption of credentials stored in the database (Fernet: AES-CBC + HMAC).
+
+ENCRYPTION_KEY is generated on first use and kept in .env. Earlier versions
+derived the key from FLASK_SECRET_KEY, or from a constant published in the
+source code when that variable was not exported. Those keys are only ever used
+here to read old values so they can be re-encrypted.
 """
 
-from cryptography.fernet import Fernet
-import os
 import base64
 import hashlib
-from flask import current_app
+import threading
 
-def get_encryption_key():
-    """
-    Get or create the encryption key for Fernet
-    In production, store this in environment variable: ENCRYPTION_KEY
-    """
-    # Try to get from environment
-    env_key = os.environ.get('ENCRYPTION_KEY')
-    if env_key:
-        return env_key.encode() if isinstance(env_key, str) else env_key
-    
-    # Fallback: Generate from FLASK_SECRET_KEY (less ideal but works for dev)
-    secret = os.environ.get('FLASK_SECRET_KEY', 'dev-secret-key-change-in-production')
-    # Generate 32-byte key from secret using PBKDF2-like approach
-    key_material = hashlib.sha256(secret.encode()).digest()
-    key = base64.urlsafe_b64encode(key_material)
-    return key
+from cryptography.fernet import Fernet, InvalidToken
+
+from modules.env_config import env_config
+
+_LEGACY_DEFAULT_SECRET = 'dev-secret-key-change-in-production'
+_lock = threading.Lock()
+
+
+class CredentialError(Exception):
+    """A stored credential could not be encrypted or decrypted."""
+
+
+def _derive(secret):
+    return Fernet(base64.urlsafe_b64encode(hashlib.sha256(secret.encode()).digest()))
+
+
+def ensure_encryption_key():
+    """Return the key, generating it on first use."""
+    with _lock:
+        key = env_config.get_setting('ENCRYPTION_KEY')
+        if not key:
+            key = Fernet.generate_key().decode()
+            env_config.save_setting('ENCRYPTION_KEY', key)
+        return key
+
+
+def _primary():
+    try:
+        return Fernet(ensure_encryption_key().encode())
+    except (ValueError, TypeError) as e:
+        raise CredentialError('ENCRYPTION_KEY in .env is not a valid Fernet key') from e
+
 
 def encrypt_credential(plaintext):
-    """
-    Encrypt sensitive credential (API key, token, etc.)
-    
-    Args:
-        plaintext (str): The secret to encrypt
-        
-    Returns:
-        str: Base64-encoded encrypted data
-    """
-    if not plaintext:
-        return None
-    
-    try:
-        key = get_encryption_key()
-        cipher = Fernet(key)
-        encrypted = cipher.encrypt(plaintext.encode())
-        return encrypted.decode()  # Return as string for database storage
-    except Exception as e:
-        current_app.logger.error(f'Encryption failed: {e}')
-        raise
+    """Encrypt a secret for database storage."""
+    return _primary().encrypt(plaintext.encode()).decode() if plaintext else None
+
 
 def decrypt_credential(encrypted_data):
-    """
-    Decrypt sensitive credential
-    
-    Args:
-        encrypted_data (str): The encrypted credential from database
-        
-    Returns:
-        str: Decrypted plaintext secret
-    """
+    """Decrypt a secret written with the current key."""
     if not encrypted_data:
         return None
-    
     try:
-        key = get_encryption_key()
-        cipher = Fernet(key)
-        decrypted = cipher.decrypt(encrypted_data.encode())
-        return decrypted.decode()
-    except Exception as e:
-        current_app.logger.error(f'Decryption failed: {e}')
-        raise
+        return _primary().decrypt(encrypted_data.encode()).decode()
+    except InvalidToken as e:
+        raise CredentialError('Stored credential cannot be decrypted with ENCRYPTION_KEY') from e
 
-def rotate_credentials_key(old_key, new_key):
-    """
-    Re-encrypt all credentials with new key (for key rotation)
-    This is a helper for migration if needed
-    """
-    # This would be used in a migration script
-    # For now, just documenting the pattern
-    pass
+
+def decrypt_legacy_credential(encrypted_data):
+    """Decrypt a secret written by an earlier version (migration only)."""
+    if not encrypted_data:
+        return None
+    candidates = [_primary()]
+    flask_secret = env_config.get_setting('FLASK_SECRET_KEY')
+    if flask_secret:
+        candidates.append(_derive(flask_secret))
+    candidates.append(_derive(_LEGACY_DEFAULT_SECRET))
+    for cipher in candidates:
+        try:
+            return cipher.decrypt(encrypted_data.encode()).decode()
+        except InvalidToken:
+            continue
+    raise CredentialError('Stored credential cannot be decrypted with any known key')

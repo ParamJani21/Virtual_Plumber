@@ -11,10 +11,15 @@ SQLAlchemy database models for VIRTUAL_PLUMBER
 from flask_sqlalchemy import SQLAlchemy
 from datetime import datetime, timedelta
 import bcrypt
-import secrets
+import hashlib
 import json
 
 db = SQLAlchemy()
+
+
+def _password_bytes(password):
+    """bcrypt only uses 72 bytes; newer versions reject anything longer"""
+    return password.encode('utf-8')[:72]
 
 
 class User(db.Model):
@@ -44,7 +49,7 @@ class User(db.Model):
     last_login = db.Column(db.DateTime)
     
     # Role
-    role = db.Column(db.String(50), default='admin')  # admin, operator, viewer
+    role = db.Column(db.String(50), default='viewer', nullable=False)  # admin, operator, viewer
     
     # GitHub Credentials (Encrypted)
     encrypted_github_app_id = db.Column(db.Text)  # Encrypted GitHub App ID
@@ -60,6 +65,7 @@ class User(db.Model):
     full_name = db.Column(db.String(255))  # User's full name
     department = db.Column(db.String(255))  # Department/team
     created_by_id = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=True)  # Who created this user
+    all_repositories = db.Column(db.Boolean, default=False)  # See modules/access.py; ignored for admins
     
     # Relationships
     creator = db.relationship('User', remote_side='User.id', backref=db.backref('created_users', lazy='dynamic'))
@@ -72,36 +78,30 @@ class User(db.Model):
     @staticmethod
     def hash_password(password):
         """Hash password with bcrypt"""
-        salt = bcrypt.gensalt(rounds=12)
-        hash_obj = bcrypt.hashpw(password.encode('utf-8'), salt)
-        return hash_obj.decode('utf-8')
+        return bcrypt.hashpw(_password_bytes(password), bcrypt.gensalt(rounds=12)).decode('utf-8')
     
     def check_password(self, password):
         """Verify password against hash"""
         try:
-            return bcrypt.checkpw(password.encode('utf-8'), self.password_hash.encode('utf-8'))
+            return bcrypt.checkpw(_password_bytes(password), self.password_hash.encode('utf-8'))
         except Exception:
             return False
     
     def is_locked(self):
-        """Check if account is locked"""
-        # Check if manually locked
-        if self.locked_until and self.locked_until > datetime.utcnow():
-            return True
-        # Check if too many failed attempts
-        if self.failed_login_attempts >= 5:
-            return True
-        return False
+        """Whether the account is inside a lockout window"""
+        return bool(self.locked_until and self.locked_until > datetime.utcnow())
     
     def increment_failed_login(self):
-        """Increment failed login counter and lock if necessary"""
-        self.failed_login_attempts += 1
-        self.last_failed_login = datetime.utcnow()
-        
+        """Count a failed login; lock for 15 minutes after 5 in a row"""
+        now = datetime.utcnow()
+        if self.locked_until and self.locked_until <= now:
+            # The previous lockout has expired: start counting again
+            self.failed_login_attempts = 0
+            self.locked_until = None
+        self.failed_login_attempts = (self.failed_login_attempts or 0) + 1
+        self.last_failed_login = now
         if self.failed_login_attempts >= 5:
-            self.locked_until = datetime.utcnow() + timedelta(minutes=15)
-            self.account_status = 'locked'
-        
+            self.locked_until = now + timedelta(minutes=15)
         db.session.commit()
     
     def reset_failed_login(self):
@@ -134,7 +134,7 @@ class User(db.Model):
             return False
         
         for old_hash in history:
-            if bcrypt.checkpw(password.encode('utf-8'), old_hash.encode('utf-8')):
+            if bcrypt.checkpw(_password_bytes(password), old_hash.encode('utf-8')):
                 return True
         return False
     
@@ -153,13 +153,14 @@ class User(db.Model):
 
 
 class Session(db.Model):
-    """User session model"""
+    """Server-side session. Only a SHA-256 of the token is stored, so reading
+    the database does not reveal usable sessions."""
     __tablename__ = 'sessions'
     
     id = db.Column(db.Integer, primary_key=True)
     user_id = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False, index=True)
-    session_token = db.Column(db.String(255), unique=True, nullable=False, index=True)
-    session_hash = db.Column(db.String(255), nullable=False)
+    session_token = db.Column(db.String(255), unique=True, nullable=False, index=True)  # token hash
+    session_hash = db.Column(db.String(255), nullable=False, default='')  # legacy, unused
     
     ip_address = db.Column(db.String(45))
     user_agent = db.Column(db.String(255))
@@ -169,24 +170,12 @@ class Session(db.Model):
     last_activity = db.Column(db.DateTime, default=datetime.utcnow)
     
     @staticmethod
-    def generate_session_token():
-        """Generate cryptographically secure session token"""
-        return secrets.token_urlsafe(32)
+    def hash_token(token):
+        return hashlib.sha256(token.encode('utf-8')).hexdigest()
     
     def is_valid(self):
         """Check if session is still valid"""
         return self.expires_at > datetime.utcnow()
-    
-    def to_dict(self):
-        return {
-            'id': self.id,
-            'user_id': self.user_id,
-            'session_token': self.session_token,
-            'ip_address': self.ip_address,
-            'created_at': self.created_at.isoformat(),
-            'expires_at': self.expires_at.isoformat(),
-            'is_valid': self.is_valid()
-        }
 
 
 class AuditLog(db.Model):
@@ -282,9 +271,12 @@ class ScanHistory(db.Model):
     pr_number = db.Column(db.Integer, nullable=True, index=True)  # PR number (e.g., 42)
     pr_title = db.Column(db.String(500), nullable=True)  # PR title
     pr_head_ref = db.Column(db.String(255), nullable=True)  # PR branch ref (e.g., refs/pull/42/head)
+    pr_comment_id = db.Column(db.BigInteger, nullable=True)  # Comment on GitHub that shows the result
+    pr_base_ref = db.Column(db.String(255), nullable=True)  # Branch the PR targets
     
+    commit_sha = db.Column(db.String(64))
     scan_types = db.Column(db.Text)  # JSON: ["sats", "sbom", "secret"]
-    scan_status = db.Column(db.String(50), default='running')  # running, completed, failed
+    scan_status = db.Column(db.String(50), default='pending')  # pending, running, completed, failed
     
     summary = db.Column(db.Text)  # JSON: {total_unique, by_severity, by_category}
     
@@ -321,3 +313,20 @@ class ScanHistory(db.Model):
             'pr_title': self.pr_title,
             'pr_head_ref': self.pr_head_ref
         }
+
+
+class RepositoryAccess(db.Model):
+    """A repository granted to a user"""
+    __tablename__ = 'repository_access'
+    
+    user_id = db.Column(db.Integer, db.ForeignKey('users.id'), primary_key=True)
+    repository = db.Column(db.String(255), primary_key=True)  # owner/name in lower case
+
+
+class AppSetting(db.Model):
+    """Application-wide settings (credentials are stored encrypted)"""
+    __tablename__ = 'app_settings'
+    
+    key = db.Column(db.String(100), primary_key=True)
+    value = db.Column(db.Text)
+    updated_at = db.Column(db.DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)

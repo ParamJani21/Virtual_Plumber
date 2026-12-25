@@ -1,471 +1,204 @@
 """
-Repositories Tab Module - Repository management and scanning
-Integrates with GitHub API to fetch installed app repositories
+GitHub App client: authentication, repositories and branches.
+
+All requests verify TLS, and every owner/repository name is validated before
+it is placed in a URL.
 """
 
-import os
-import jwt
-import time
-import requests
-import json
 import logging
-import ssl
-from urllib3.poolmanager import PoolManager
-from requests.adapters import HTTPAdapter
-from modules.env_config import env_config
-from modules.settings import get_github_credentials_for_user
-from models.database import User
-from flask import current_app
+import threading
+import time
+
+import jwt
+import requests
+
+from modules.settings import get_github_app_credentials
+from utils.crypto_utils import CredentialError
+from validators.input_validators import is_valid_owner, is_valid_repo, is_valid_sha
 
 logger = logging.getLogger(__name__)
 
+API = 'https://api.github.com'
+REPO_CACHE_SECONDS = 60
+MAX_PAGES = 50
 
-class _SSLFallbackAdapter(HTTPAdapter):
-    """Adapter that retries with verify=False if SSL handshake fails."""
-    def send(self, request, **kwargs):
-        try:
-            return super().send(request, **kwargs)
-        except (requests.exceptions.SSLError, requests.exceptions.ConnectionError) as e:
-            logger.warning(f'SSL handshake failed, retrying with verify=False: {e}')
-            kwargs['verify'] = False
-            return super().send(request, **kwargs)
+_lock = threading.RLock()
+_token_cache = {}   # installation id -> (token, monotonic expiry)
+_installations = {}  # owner/name -> installation id, filled by get_repositories()
+_repo_cache = {'repos': None, 'at': 0.0}
 
 
-def github_session():
-    """Create a requests Session with retries and SSL fallback for cross-platform compat."""
-    sess = requests.Session()
-    sess.headers.update({
-        'User-Agent': 'VIRTUAL_PLUMBER',
-        'Accept': 'application/vnd.github.v3+json',
-    })
-    retry = requests.adapters.Retry(
-        total=2,
-        backoff_factor=0.5,
-        allowed_methods=['GET', 'POST'],
-        status_forcelist=[500, 502, 503, 504],
-    )
-    adapter = _SSLFallbackAdapter(max_retries=retry)
-    sess.mount('https://', adapter)
-    sess.mount('http://', adapter)
-    return sess
+class GitHubError(Exception):
+    """GitHub could not be reached or refused the request."""
 
 
-def get_github_credentials():
-    """
-    Get GitHub credentials - tries database (encrypted) first, falls back to .env
-    
-    Returns:
-        tuple: (app_id, secret_key)
-    """
+def clear_caches():
+    with _lock:
+        _token_cache.clear()
+        _installations.clear()
+        _repo_cache.update(repos=None, at=0.0)
+
+
+def _request(method, path, token, scheme='token', etag=None, **kwargs):
     try:
-        app = current_app._get_current_object()
-    except RuntimeError:
-        from app import create_app
-        app = create_app()
-    
-    def _do_get():
-        try:
-            admin_user = User.query.filter(
-                User.encrypted_github_app_id.isnot(None),
-                User.encrypted_github_key.isnot(None)
-            ).first()
-            
-            if admin_user:
-                creds = get_github_credentials_for_user(admin_user.id)
-                if creds and creds.get('github_app_id'):
-                    app_id = creds['github_app_id']
-                    secret_key = decrypt_github_key(admin_user.id)
-                    if app_id and secret_key:
-                        logger.debug('Using encrypted credentials from database')
-                        return app_id, secret_key
-        except Exception as e:
-            logger.warning(f'Database credentials not available: {e}')
-        
-        app_id = env_config.get_setting('GITHUB_APP_ID')
-        secret_key = env_config.get_setting('GITHUB_SECRET_KEY')
-        return app_id, secret_key
-    
-    with app.app_context():
-        return _do_get()
+        return requests.request(
+            method, API + path, timeout=15, allow_redirects=False,
+            headers={
+                'Authorization': f'{scheme} {token}',
+                'Accept': 'application/vnd.github+json',
+                'X-GitHub-Api-Version': '2022-11-28',
+                'User-Agent': 'virtual-plumber',
+                **({'If-None-Match': etag} if etag else {}),
+            }, **kwargs)
+    except requests.RequestException as e:
+        raise GitHubError(f'GitHub request failed: {type(e).__name__}') from e
 
 
-def decrypt_github_key(user_id):
-    """Decrypt GitHub private key for a user"""
-    from utils.crypto_utils import decrypt_credential
-    user = User.query.get(user_id)
-    if user and user.encrypted_github_key:
-        return decrypt_credential(user.encrypted_github_key)
-    return None
-
-
-def validate_private_key(secret_key):
-    """
-    Validate that the private key is in proper RSA format
-    """
-    if not secret_key:
-        return False, "Private key is empty"
-    
-    # Check if it starts with RSA header
-    if not secret_key.startswith('-----BEGIN'):
-        return False, "Private key doesn't start with '-----BEGIN' marker"
-    
-    # Check if it ends with RSA footer
-    if not secret_key.strip().endswith('-----END RSA PRIVATE KEY-----') and not secret_key.strip().endswith('-----END PRIVATE KEY-----'):
-        return False, "Private key doesn't end with proper '-----END' marker"
-    
-    # Check if it has newlines (multiline format)
-    if '\n' not in secret_key:
-        return False, "Private key doesn't have newlines (malformed)"
-    
-    return True, "Private key format is valid"
-
-
-def get_github_app_token():
-    """
-    Generate a JWT token for GitHub App authentication
-    Uses encrypted database credentials first, falls back to .env
-    
-    Returns:
-        JWT token for GitHub App API calls
-    """
+def _app_token():
     try:
-        logger.debug("Starting get_github_app_token...")
-        app_id, secret_key = get_github_credentials()
-        
-        logger.debug(f"App ID: {app_id}")
-        logger.debug(f"Secret Key present: {bool(secret_key)}")
-        logger.debug(f"Secret Key length: {len(secret_key) if secret_key else 0}")
-        
-        if not app_id or not secret_key:
-            logger.error("Missing credentials - app_id or secret_key is empty")
-            return None
-        
-        # Validate the private key format
-        is_valid, validation_msg = validate_private_key(secret_key)
-        if not is_valid:
-            logger.error(f"Private key validation failed: {validation_msg}")
-            logger.error(f"Key starts with: {secret_key[:50]}...")
-            logger.error(f"Key ends with: ...{secret_key[-50:]}")
-            return None
-        
-        logger.info("Private key validation passed")
-        
-        payload = {
-            'iat': int(time.time()),
-            'exp': int(time.time()) + 300,
-            'iss': app_id
-        }
-        
-        logger.debug(f"JWT Payload: {payload}")
-        
-        try:
-            token = jwt.encode(payload, secret_key, algorithm='RS256')
-            logger.debug(f"✓ Generated JWT token successfully (length: {len(token)})")
-            return token
-        except Exception as e:
-            logger.error(f"JWT encoding failed: {str(e)}")
-            logger.error(f"Error type: {type(e).__name__}")
-            return None
-    except Exception as e:
-        logger.exception(f"Exception in get_github_app_token: {e}")
-        return None
-
-
-def get_installations():
-    """
-    Fetch all installations of the GitHub App
-    
-    Returns:
-        List of installation IDs
-    """
+        app_id, private_key = get_github_app_credentials()
+    except CredentialError as e:
+        raise GitHubError(str(e)) from e
+    if not app_id:
+        raise GitHubError('The GitHub App is not configured')
+    now = int(time.time())
     try:
-        logger.debug("Attempting to get GitHub App installations...")
-        token = get_github_app_token()
-        if not token:
-            logger.error("Failed to generate GitHub App token")
-            return []
-        
-        logger.debug(f"Generated token (first 20 chars): {str(token)[:20]}...")
-        
-        headers = {
-            'Authorization': f'Bearer {token}',
-            'Accept': 'application/vnd.github.v3+json',
-            'User-Agent': 'VIRTUAL_PLUMBER'
-        }
-        
-        response = github_session().get(
-            'https://api.github.com/app/installations',
-            headers=headers,
-            timeout=10
-        )
-        
-        logger.debug(f"Installations API response: {response.status_code}")
-        logger.debug(f"Response headers: {dict(response.headers)}")
-        logger.debug(f"Response body: {response.text[:500]}")
-        
-        if response.status_code == 200:
-            installations = response.json()
-            ids = [inst.get('id') for inst in installations]
-            logger.debug(f"Found installations: {ids}")
-            return ids
-        else:
-            logger.error(f"Failed to fetch installations: {response.status_code}")
-            logger.error(f"Response: {response.text}")
-            return []
-    
-    except Exception as e:
-        logger.exception(f"Exception in get_installations: {e}")
-        return []
+        return jwt.encode({'iat': now - 60, 'exp': now + 300, 'iss': str(app_id)},
+                          private_key, algorithm='RS256')
+    except (ValueError, TypeError, jwt.PyJWTError) as e:
+        raise GitHubError('The GitHub App private key is not valid') from e
 
 
-def get_installation_token(installation_id):
-    """
-    Get an access token for a specific installation
-    
-    Args:
-        installation_id: GitHub App installation ID
-    
-    Returns:
-        Access token for the installation
-    """
-    try:
-        logger.debug(f"Getting token for installation {installation_id}...")
-        token = get_github_app_token()
-        if not token:
-            logger.error("Failed to get JWT token")
-            return None
-        
-        headers = {
-            'Authorization': f'Bearer {token}',
-            'Accept': 'application/vnd.github.v3+json',
-            'User-Agent': 'VIRTUAL_PLUMBER'
-        }
-        
-        url = f'https://api.github.com/app/installations/{installation_id}/access_tokens'
-        logger.debug(f"POST to {url}")
-        
-        response = github_session().post(
-            url,
-            headers=headers,
-            timeout=10
-        )
-        
-        logger.debug(f"Installation token response status: {response.status_code}")
-        logger.debug(f"Installation token response: {response.text[:500]}")
-        
-        if response.status_code == 201:
-            data = response.json()
-            token = data.get('token')
-            if token:
-                logger.debug(f"Got installation token (first 20 chars): {token[:20]}...")
-            else:
-                logger.error("No token in response")
-            return token
-        else:
-            logger.error(f"Error getting installation token: {response.status_code}")
-            logger.error(f"Response: {response.text}")
-            return None
-    
-    except Exception as e:
-        logger.exception(f"Exception in get_installation_token: {e}")
-        return None
+def _paginate(path, token, scheme='token', key=None):
+    items = []
+    for page in range(1, MAX_PAGES + 1):
+        response = _request('GET', path, token, scheme, params={'per_page': 100, 'page': page})
+        if response.status_code != 200:
+            raise GitHubError(f'GitHub returned {response.status_code}')
+        data = response.json()
+        batch = data.get(key, []) if key else data
+        items.extend(batch)
+        if len(batch) < 100:
+            break
+    return items
 
 
-def get_repositories():
-    """
-    Fetch all repositories where GitHub App is installed
-    
-    Returns:
-        List of repositories with details
-    """
-    try:
-        logger.debug("Starting get_repositories...")
-        installations = get_installations()
-        logger.debug(f"Found {len(installations)} installations: {installations}")
-        repositories = []
-        
-        for installation_id in installations:
-            logger.debug(f"Processing installation: {installation_id}")
-            token = get_installation_token(installation_id)
-            if not token:
-                logger.error(f"Failed to get token for installation {installation_id}")
+def _installation_token(installation_id):
+    with _lock:
+        cached = _token_cache.get(installation_id)
+        if cached and cached[1] > time.monotonic():
+            return cached[0]
+    response = _request('POST', f'/app/installations/{int(installation_id)}/access_tokens',
+                        _app_token(), 'Bearer')
+    if response.status_code != 201:
+        raise GitHubError(f'GitHub returned {response.status_code} for an installation token')
+    token = response.json()['token']
+    with _lock:
+        # Tokens last an hour; renew early enough to cover a long scan.
+        _token_cache[installation_id] = (token, time.monotonic() + 40 * 60)
+    return token
+
+
+def get_repo_token(owner, name):
+    """Access token of the installation that covers this repository."""
+    if not is_valid_owner(owner) or not is_valid_repo(name):
+        raise GitHubError('Invalid repository name')
+    with _lock:
+        known = _installations.get(f'{owner}/{name}'.lower())
+    if known:
+        return _installation_token(known)
+    response = _request('GET', f'/repos/{owner}/{name}/installation', _app_token(), 'Bearer')
+    if response.status_code != 200:
+        raise GitHubError(f'The GitHub App is not installed on {owner}/{name}')
+    return _installation_token(response.json()['id'])
+
+
+def get_merge_base(owner, name, base, head):
+    """Commit at which a pull request branched off its target."""
+    response = repo_request('GET', owner, name, f'/compare/{base}...{head}', params={'per_page': 1})
+    sha = (response.json().get('merge_base_commit') or {}).get('sha') if response.status_code == 200 else None
+    if not is_valid_sha(sha):
+        raise GitHubError('GitHub did not report the starting point of the pull request')
+    return sha
+
+
+def repo_request(method, owner, name, path, **kwargs):
+    """Call the API for one repository. `path` is relative to the repository."""
+    return _request(method, f'/repos/{owner}/{name}{path}', get_repo_token(owner, name), **kwargs)
+
+
+def get_repositories(refresh=False):
+    """Every repository the App is installed on. Raises GitHubError."""
+    with _lock:
+        if (not refresh and _repo_cache['repos'] is not None
+                and time.monotonic() - _repo_cache['at'] < REPO_CACHE_SECONDS):
+            return list(_repo_cache['repos'])
+
+    repositories, installations = [], {}
+    for installation in _paginate('/app/installations', _app_token(), 'Bearer'):
+        if installation.get('suspended_at'):
+            continue
+        token = _installation_token(installation['id'])
+        for repo in _paginate('/installation/repositories', token, key='repositories'):
+            owner = (repo.get('owner') or {}).get('login')
+            if not is_valid_owner(owner) or not is_valid_repo(repo.get('name')):
                 continue
-            
-            logger.debug(f"Got token for installation {installation_id}")
-            headers = {
-                'Authorization': f'token {token}',
-                'Accept': 'application/vnd.github.v3+json'
-            }
-            
-            response = github_session().get(
-                'https://api.github.com/installation/repositories',
-                headers=headers,
-                timeout=10
-            )
-            
-            logger.debug(f"Repository fetch response: {response.status_code}")
-            if response.status_code == 200:
-                data = response.json()
-                repos = data.get('repositories', [])
-                logger.debug(f"Found {len(repos)} repositories")
-                
-                for repo in repos:
-                    repositories.append({
-                        'name': repo.get('name', 'N/A'),
-                        'id': repo.get('id'),
-                        'branch': repo.get('default_branch', 'main'),
-                        'url': repo.get('html_url', ''),
-                        'owner': repo.get('owner', {}).get('login', 'N/A')
-                    })
-            else:
-                logger.error(f"Error fetching installation repositories: {response.text}")
-        
-        logger.debug(f"Returning {len(repositories)} total repositories")
-        try:
-            root_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-            cache_path = os.path.join(root_dir, '.repos_cache.json')
-            with open(cache_path, 'w', encoding='utf-8') as cf:
-                json.dump(repositories, cf)
-        except Exception as e:
-            logger.warning(f"Could not write repos cache: {e}")
-        return repositories
-    
-    except Exception as e:
-        logger.exception(f"Error fetching repositories: {e}")
-        try:
-            root_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-            cache_path = os.path.join(root_dir, '.repos_cache.json')
-            if os.path.exists(cache_path):
-                with open(cache_path, 'r', encoding='utf-8') as cf:
-                    cached = json.load(cf)
-                    logger.debug(f"Returning {len(cached)} repositories from cache")
-                    return cached
-        except Exception as e2:
-            logger.warning(f"Could not read repos cache: {e2}")
-
-        return []
+            installations[f"{owner}/{repo['name']}".lower()] = installation['id']
+            repositories.append({
+                'id': repo['id'],
+                'name': repo['name'],
+                'owner': owner,
+                'full_name': f"{owner}/{repo['name']}",
+                'branch': repo.get('default_branch') or 'main',
+                'private': bool(repo.get('private')),
+            })
+    repositories.sort(key=lambda r: r['full_name'].lower())
+    with _lock:
+        _repo_cache.update(repos=repositories, at=time.monotonic())
+        _installations.clear()
+        _installations.update(installations)
+    return list(repositories)
 
 
-def get_repository_by_id(repo_id):
-    """Get specific repository details"""
-    repos = get_repositories()
-    for repo in repos:
-        if repo['id'] == repo_id:
+def find_repository(repo_id=None, owner=None, name=None):
+    """Look a repository up among those the App can access, or None.
+
+    Scans only ever run on the result of this, never on client-supplied names.
+    """
+    for repo in get_repositories():
+        if repo_id is not None and str(repo['id']) == str(repo_id):
+            return repo
+        if owner and name and repo['full_name'].lower() == f'{owner}/{name}'.lower():
             return repo
     return None
 
 
-def get_repository_branches(owner, repo_name):
-    """
-    Fetch all branches for a specific repository
-    """
-    try:
-        installations = get_installations()
-        
-        for installation_id in installations:
-            token = get_installation_token(installation_id)
-            if not token:
-                logger.warning(f"Failed to get token for installation {installation_id}")
-                continue
-            
-            headers = {
-                'Authorization': f'token {token}',
-                'Accept': 'application/vnd.github.v3+json'
-            }
-            
-            url = f'https://api.github.com/repos/{owner}/{repo_name}/branches'
-            response = github_session().get(url, headers=headers, timeout=10)
-            
-            if response.status_code == 200:
-                branches = response.json()
-                branch_names = [branch['name'] for branch in branches]
-                logger.debug(f"Found {len(branch_names)} branches for {owner}/{repo_name}: {branch_names}")
-                return branch_names
-            elif response.status_code == 404:
-                logger.warning(f"Repository {owner}/{repo_name} not found in this installation")
-                continue
-            else:
-                logger.warning(f"Error fetching branches for {owner}/{repo_name}: {response.status_code}")
-                continue
-        
-        logger.warning(f"Could not fetch branches for {owner}/{repo_name}")
-        return []
-    
-    except Exception as e:
-        logger.exception(f"Error fetching branches for {owner}/{repo_name}: {e}")
-        return []
+def get_repository_branches(repo):
+    token = get_repo_token(repo['owner'], repo['name'])
+    return [b['name'] for b in _paginate(f"/repos/{repo['owner']}/{repo['name']}/branches", token)]
 
 
-def get_repository_stats():
-    """Get aggregate statistics for all repositories based on scan history"""
-    repos = get_repositories()
-    
-    if not repos:
-        return {
-            'total': 0,
-            'passed': 0,
-            'failed': 0,
-            'warning': 0,
-            'avg_coverage': 0,
-            'total_issues': 0
-        }
-    
+def get_repository_stats(repos):
+    """Repositories by the result of their latest completed scan."""
     from modules.history import get_scan_history
-    
-    try:
-        history = get_scan_history()
-        
-        repo_scan_map = {}
-        for scan in history:
-            repo_name = scan.get('repository', '')
-            if repo_name not in repo_scan_map:
-                repo_scan_map[repo_name] = scan
-        
-        total = len(repos)
-        passed = 0
-        failed = 0
-        warning = 0
-        total_issues = 0
-        
-        for repo in repos:
-            repo_name = repo.get('name', '')
-            repo_owner = repo.get('owner', '')
-            full_repo_name = f"{repo_owner}/{repo_name}" if repo_owner else repo_name
-            
-            if full_repo_name in repo_scan_map:
-                scan = repo_scan_map[full_repo_name]
-                severity = scan.get('severity', {})
-                
-                critical = severity.get('CRITICAL', 0)
-                high = severity.get('HIGH', 0)
-                total_findings = scan.get('total_findings', 0)
-                
-                total_issues += total_findings
-                
-                if critical > 0:
-                    failed += 1
-                elif high > 0:
-                    warning += 1
-                else:
-                    passed += 1
-            else:
-                passed += 1
-        
-        return {
-            'total': total,
-            'passed': passed,
-            'failed': failed,
-            'warning': warning,
-            'avg_coverage': 0,
-            'total_issues': total_issues
-        }
-    except Exception as e:
-        print(f"Error calculating repository stats: {e}")
-        return {
-            'total': len(repos),
-            'passed': 0,
-            'failed': 0,
-            'warning': 0,
-            'avg_coverage': 0,
-            'total_issues': 0
-        }
+
+    latest = {}
+    for scan in get_scan_history():  # newest first
+        if scan['scan_status'] == 'completed' and not scan['is_pr_scan']:
+            latest.setdefault(scan['repository'].lower(), scan)
+
+    stats = {'total': len(repos), 'passed': 0, 'failed': 0, 'warning': 0, 'unscanned': 0}
+    for repo in repos:
+        scan = latest.get(repo['full_name'].lower())
+        if scan is None:
+            status = 'unscanned'
+        elif scan['severity']['CRITICAL']:
+            status = 'failed'
+        elif scan['severity']['HIGH'] or scan['incomplete']:
+            status = 'warning'
+        else:
+            status = 'passed'
+        repo['status'] = status
+        repo['last_scan'] = scan['timestamp'] if scan else None
+        stats[status] += 1
+    return stats

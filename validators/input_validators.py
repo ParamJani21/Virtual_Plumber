@@ -4,7 +4,6 @@ Input validation and sanitization functions
 """
 
 import re
-from urllib.parse import urlparse
 
 
 def validate_username(username):
@@ -29,7 +28,7 @@ def validate_username(username):
         return False, "Username must not exceed 20 characters"
     
     # Only alphanumeric, underscore, hyphen
-    if not re.match(r'^[a-zA-Z0-9_-]+$', username):
+    if not re.fullmatch(r'[a-zA-Z0-9_-]+', username):
         return False, "Username can only contain letters, numbers, underscore, and hyphen"
     
     # Cannot start with numbers
@@ -58,9 +57,9 @@ def validate_email(email):
         return False, "Email length invalid"
     
     # Basic email regex
-    pattern = r'^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$'
+    pattern = r'[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}'
     
-    if not re.match(pattern, email):
+    if not re.fullmatch(pattern, email):
         return False, "Invalid email format"
     
     return True, None
@@ -97,7 +96,7 @@ def validate_password_strength(password, username=None, old_passwords=None):
     - At least 1 UPPERCASE letter
     - At least 1 lowercase letter
     - At least 1 number
-    - At least 1 special character (!@#$%^&*)
+    - At least 1 special character
     - NOT username
     - NOT in password history
     
@@ -120,8 +119,8 @@ def validate_password_strength(password, username=None, old_passwords=None):
     if len(password) < 12:
         errors.append("Password must be at least 12 characters")
     
-    if len(password) > 128:
-        errors.append("Password is too long (max 128 characters)")
+    if len(password.encode('utf-8')) > 72:
+        errors.append("Password is too long (max 72 bytes)")
     
     # Uppercase
     if not any(c.isupper() for c in password):
@@ -136,8 +135,8 @@ def validate_password_strength(password, username=None, old_passwords=None):
         errors.append("Password must contain at least one number")
     
     # Special chars
-    if not any(c in '!@#$%^&*' for c in password):
-        errors.append("Password must contain at least one special character (!@#$%^&*)")
+    if all(c.isalnum() or c.isspace() for c in password):
+        errors.append("Password must contain at least one special character")
     
     # Not username
     if username and username.lower() in password.lower():
@@ -147,7 +146,7 @@ def validate_password_strength(password, username=None, old_passwords=None):
     if old_passwords:
         for old_hash in old_passwords:
             try:
-                if isinstance(old_hash, str) and bcrypt.checkpw(password.encode('utf-8'), old_hash.encode('utf-8')):
+                if isinstance(old_hash, str) and bcrypt.checkpw(password.encode('utf-8')[:72], old_hash.encode('utf-8')):
                     errors.append("Password cannot be same as last 5 passwords used")
                     break
             except Exception:
@@ -160,154 +159,79 @@ def validate_password_strength(password, username=None, old_passwords=None):
     return True, None
 
 
-def validate_repo_name(repo_name):
-    """
-    Validate GitHub repository name
-    
-    Args:
-        repo_name: Repository name to validate
-    
-    Returns:
-        Tuple of (is_valid: bool, error_message: str or None)
-    """
-    if not isinstance(repo_name, str):
-        return False, "Repository name must be string"
-    
-    repo_name = repo_name.strip()
-    
-    if len(repo_name) < 1:
-        return False, "Repository name cannot be empty"
-    
-    if len(repo_name) > 100:
-        return False, "Repository name is too long (max 100 characters)"
-    
-    # GitHub allows alphanumeric, hyphen, underscore, dot, slash
-    if not re.match(r'^[a-zA-Z0-9._/-]+$', repo_name):
-        return False, "Invalid repository name format"
-    
-    return True, None
+# GitHub owner and repository names. Neither can contain a slash, and "." or
+# ".." are rejected so a name can never change the meaning of a path or URL.
+_OWNER_RE = re.compile(r'[A-Za-z0-9](?:[A-Za-z0-9_-]{0,98})')
+_REPO_RE = re.compile(r'[A-Za-z0-9._-]{1,100}')
+_SCAN_ID_RE = re.compile(r'[A-Za-z0-9][A-Za-z0-9_-]{0,99}')
+_SHA_RE = re.compile(r'[0-9a-f]{40}(?:[0-9a-f]{24})?')
+SCAN_TYPES = ('sats', 'sbom', 'secret', 'snyk')
 
 
-def validate_branch_name(branch_name):
-    """
-    Validate Git branch name
-    
-    Args:
-        branch_name: Branch name to validate
-    
-    Returns:
-        Tuple of (is_valid: bool, error_message: str or None)
-    """
-    if not isinstance(branch_name, str):
-        return False, "Branch name must be string"
-    
-    branch_name = branch_name.strip()
-    
-    if len(branch_name) < 1:
-        return False, "Branch name cannot be empty"
-    
-    if len(branch_name) > 255:
-        return False, "Branch name is too long (max 255 characters)"
-    
-    # Restrictive: alphanumeric, dot, slash, hyphen, underscore
-    if not re.match(r'^[a-zA-Z0-9._\/-]+$', branch_name):
-        return False, "Invalid branch name format"
-    
-    # No spaces, no special chars like @, :, etc.
-    if any(c in '@:[]' for c in branch_name):
-        return False, "Branch name contains invalid characters"
-    
-    return True, None
+def is_valid_owner(value):
+    return isinstance(value, str) and bool(_OWNER_RE.fullmatch(value))
 
 
-def validate_scan_id(scan_id):
-    """
-    Validate scan ID format (UUID format)
-    Prevents path traversal attacks
-    
-    Args:
-        scan_id: Scan ID to validate
-    
-    Returns:
-        Tuple of (is_valid: bool, error_message: str or None)
-    """
-    if not isinstance(scan_id, str):
-        return False, "Scan ID must be string"
-    
-    # UUID format: 8-4-4-4-12 hex digits
-    # Pattern: xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx
-    uuid_pattern = r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
-    
-    if not re.match(uuid_pattern, scan_id, re.IGNORECASE):
-        return False, "Invalid scan ID format (must be valid UUID)"
-    
-    # Additional check: no path traversal attempts
-    if '..' in scan_id or '/' in scan_id or '\\' in scan_id:
-        return False, "Invalid scan ID (potential path traversal)"
-    
-    return True, None
+def is_valid_repo(value):
+    return isinstance(value, str) and bool(_REPO_RE.fullmatch(value)) and value not in ('.', '..')
 
 
-def sanitize_json_input(data, allowed_keys, max_size_bytes=10000):
-    """
-    Sanitize and validate JSON input
-    
-    Args:
-        data: Dictionary to sanitize
-        allowed_keys: List of allowed keys
-        max_size_bytes: Maximum size of data
-    
-    Returns:
-        Tuple of (sanitized_dict: dict or None, error_message: str or None)
-    """
-    import sys
-    
+def is_valid_scan_id(value):
+    return isinstance(value, str) and bool(_SCAN_ID_RE.fullmatch(value))
+
+
+def is_valid_sha(value):
+    return isinstance(value, str) and bool(_SHA_RE.fullmatch(value))
+
+
+def is_valid_branch(value):
+    """Follows the git check-ref-format rules, and refuses option-like names."""
+    if not isinstance(value, str) or not 1 <= len(value) <= 255:
+        return False
+    if value.startswith(('-', '/', '.')) or value.endswith(('/', '.', '.lock')) or value == '@':
+        return False
+    if any(token in value for token in ('..', '//', '@{', '/.', '.lock/')):
+        return False
+    return not any(ord(c) < 33 or ord(c) == 127 or c in ' ~^:?*[\\' for c in value)
+
+
+class InputError(ValueError):
+    """Invalid client input; the message is safe to show to the user."""
+
+
+def require_object(data):
     if not isinstance(data, dict):
-        return None, "Input must be JSON object"
-    
-    # Check size
-    if sys.getsizeof(data) > max_size_bytes:
-        return None, "Input data is too large"
-    
-    # Check keys
-    sanitized = {}
-    for key in allowed_keys:
-        if key in data:
-            value = data[key]
-            # Don't include None values
-            if value is not None:
-                sanitized[key] = value
-    
-    return sanitized, None
+        raise InputError('Request body must be a JSON object')
+    return data
 
 
-def sanitize_string(text, max_length=1000, allow_newlines=False):
-    """
-    Sanitize string input
-    
-    Args:
-        text: Text to sanitize
-        max_length: Maximum allowed length
-        allow_newlines: Whether to allow newline characters
-    
-    Returns:
-        Sanitized string
-    """
-    if not isinstance(text, str):
-        return ""
-    
-    # Strip whitespace
-    text = text.strip()
-    
-    # Remove control characters
-    text = ''.join(c for c in text if ord(c) >= 32 or c in '\n\r\t')
-    
-    # Remove newlines if not allowed
-    if not allow_newlines:
-        text = text.replace('\n', '').replace('\r', '')
-    
-    # Truncate to max length
-    if len(text) > max_length:
-        text = text[:max_length]
-    
-    return text
+def text_field(data, name, max_length, required=False, multiline=False):
+    """Read a string field, rejecting wrong types and control characters."""
+    value = data.get(name)
+    if value is None:
+        value = ''
+    if not isinstance(value, str):
+        raise InputError(f'{name} must be text')
+    value = value.strip()
+    if required and not value:
+        raise InputError(f'{name} is required')
+    if len(value) > max_length:
+        raise InputError(f'{name} must be at most {max_length} characters')
+    allowed = '\r\n\t' if multiline else ''
+    if any((ord(c) < 32 or ord(c) == 127) and c not in allowed for c in value):
+        raise InputError(f'{name} contains invalid characters')
+    return value
+
+
+def bool_field(data, name):
+    value = data.get(name)
+    if not isinstance(value, bool):
+        raise InputError(f'{name} must be true or false')
+    return value
+
+
+def scan_types_field(data):
+    value = data.get('scan_types', ['sats', 'sbom', 'secret'])
+    if not isinstance(value, list) or not value or any(v not in SCAN_TYPES for v in value):
+        raise InputError('scan_types must list one or more of: ' + ', '.join(SCAN_TYPES))
+    return [t for t in SCAN_TYPES if t in value]

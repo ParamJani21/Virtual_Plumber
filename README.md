@@ -1,271 +1,132 @@
-# VIRTUAL_PLUMBER — Security Scanning Orchestration Dashboard
+# Virtual Plumber
 
-A Flask-based dashboard that orchestrates security scans across GitHub repositories using OpenGrep, Slither, Trivy, and TruffleHog. Features a 3-tier user system (Admin → Operator → Viewer), PR scanning automation, and a governed false-positive management workflow.
+Self-hosted security dashboard for GitHub repositories. It scans branches and pull requests for insecure code, vulnerable dependencies and leaked secrets, follows every vulnerability until it is fixed, lists all third-party packages (SBOM), reports back to GitHub, and routes false positives through a review.
 
-## Features
+| Scan | Tool | Finds |
+|------|------|-------|
+| `sats` | OpenGrep | Insecure code patterns |
+| `sbom` | Trivy | Dependencies with known vulnerabilities, and the list of all packages |
+| `secret` | TruffleHog | Passwords, keys and tokens |
+| `snyk` | Snyk (optional, needs a token) | Code and dependency issues |
 
-### Security Scanning
-- **GitHub App Integration** — Authenticate and scan repos via GitHub App
-- **Selectable Scan Types** — SATS (static analysis), SBOM (CycloneDX), SECRET (secret/token detection)
-- **Automated PR Scanning** — Auto-scans PRs on open/synchronize with optional blocking
-- **GitHub Status Checks** — Real-time commit status on every PR
-- **PR Comments** — Posts scan summary as markdown table on the PR
+## Install
 
-### User System (3-Tier)
-| Role | Permissions |
-|------|------------|
-| **Admin** | Full access — manage all users, configure settings, approve FP at final stage |
-| **Operator** | Manage their own viewers, review and escalate viewer-submitted FPs, trigger scans |
-| **Viewer** | Submit false positive requests, view scan results, export reports |
-
-Each Operator can create Viewers. A Viewer's FP requests are routed to their parent Operator only — other Operators cannot see them.
-
-### False Positive Management (3-Tier Approval)
-```
-Viewer submits → PENDING_OPERATOR → Operator approves → PENDING_ADMIN → Admin approves → APPROVED_FP
-                                                      ↘ Operator rejects → OPERATOR_REJECTED
-                                                                                              ↘ Admin rejects → ADMIN_REJECTED
-                                                                                              ↘ Admin reverts → REVERTED_TO_TP
-```
-- Viewers submit FP requests with a reason
-- Operators review, approve (escalates to admin), or reject
-- Administrators give final approval or reject/revert
-- Approved FPs are suppressed in scan results
-
-### Activity Logging
-- Every action (login, user CRUD, scan trigger, FP submission/approval/rejection) is logged
-- Admin can view activity logs per user with date/action/resource filters
-
-### Export Reports
-- Generate HTML reports filtered by date range, severity, and tool
-
-## Prerequisites
-
-- Python 3.10+
-- GitHub App (create at github.com/settings/apps)
-- ngrok account (for webhook tunnel)
-- WSL (Windows Subsystem for Linux) — required on Windows for Git/Security tools
-
-## Quick Start
-
-### 1. Setup
+Any Linux distribution, or WSL on Windows, on x86-64 or ARM64:
 
 ```bash
-cd VIRTUAL_PLUMBER
-python3 -m venv venv
-source venv/bin/activate
-pip install -r requirements.txt
+./start.sh                     # http://localhost:5000
 ```
 
-Install security tools in WSL/Linux:
-```bash
-# OpenGrep
-curl -fsSL https://raw.githubusercontent.com/opengrep/opengrep/main/install.sh | bash
+This installs everything on the first run, without questions, and then starts the dashboard. Expect about 700 MB of downloads. The scanners are pinned, checked by SHA-256 and kept in this folder. `sudo` is only used if git, curl or Python 3.10+ is missing. `./setup.sh` installs without starting.
 
-# Slither (optional, for smart contracts)
-pip install slither-analyzer
+Snyk also needs an API token, which you can enter in Settings.
 
-# Trivy (SBOM)
-curl -sfL https://raw.githubusercontent.com/aquasecurity/trivy/main/contrib/install.sh | sudo sh -s -- -b /usr/local/bin v0.70.0
+Sign in as `admin`. The one-time password is in `initial-admin-password.txt`; the file is deleted once you choose your own. If you lose access, run `python3 scripts/init_db.py`.
 
-# TruffleHog (secrets)
-go install github.com/trufflesecurity/trufflehog/v3@latest
+## Your company name
 
-# ngrok
-curl -sSL https://ngrok-agent.s3.amazonaws.com/ngrok.asc | sudo tee /etc/apt/trusted.gpg.d/ngrok.asc >/dev/null
-echo "deb https://ngrok-agent.s3.amazonaws.com bookworm main" | sudo tee /etc/apt/sources.list.d/ngrok.list
-sudo apt update && sudo apt install ngrok
+Set one line in `.env`:
+
+```env
+COMPANY_NAME=Acme Corporation
 ```
 
-### 2. Configure GitHub App
+It appears on every page, in exported reports, commit statuses and pull request comments. Reload the page to see it, no restart needed. All other settings are described in `.env.example`.
 
-1. Go to https://github.com/settings/apps/new
-2. Set name (e.g., `VIRTUAL_PLUMBER`)
-3. Set any Homepage URL and Webhook URL (update later with ngrok URL)
-4. Permissions:
-   - Contents: Read
-   - Pull requests: Read & Write
-   - Commit statuses: Read & Write
-   - Checks: Read & Write
-5. Subscribe to: Pull requests
-6. Generate and download a private key (.pem)
+## Connect GitHub
 
-### 3. Run
+1. Create a GitHub App with these repository permissions: **Contents** read, **Commit statuses** read and write, **Pull requests** read and write. Turn its webhook off.
+2. Install the App on your repositories.
+3. In the dashboard, open **Settings** and enter the App ID and private key.
 
-```bash
-python3 run.py
-```
+### Nothing is exposed to the internet
 
-First launch creates a default admin: `admin / Securepass123@#` (force-changed on first login).
+The dashboard only makes outgoing connections, so it can stay on a private network. It asks GitHub for new and updated pull requests every 2 minutes (`PR_CHECK_SECONDS`). Pull requests last updated before the first check are left alone until they change.
 
-### 4. Dashboard Setup
+It connects to GitHub, and Trivy downloads its vulnerability database and looks up Java dependencies at Maven Central (`TRIVY_OFFLINE=true` stops the lookups). Your code stays on the machine unless you enter a Snyk token, which sends code to Snyk.
 
-1. **Login** as admin
-2. **Settings tab** — Enter GitHub App ID, App Name, Private Key, ngrok token, webhook secret
-3. **Restart `run.py`** to pick up `.env` changes
-4. **Set webhook URL** in GitHub App settings (shown in terminal after ngrok starts)
-5. **Install** the GitHub App on your repos
+If GitHub can reach your server, a webhook to `/github/webhook` with a secret of at least 16 characters makes scans start immediately. It is optional and refuses every request until a secret is set.
 
-## User Management
+### Pull request results
 
-### Creating Users (Settings → Users tab)
+| Commit status | Meaning |
+|---------------|---------|
+| `success` | Every scanner ran, nothing new that is critical or high |
+| `failure` | New critical or high findings |
+| `error` | The scan failed or a scanner did not run. Never reported as clean. |
 
-| Creator | Can create |
-|---------|-----------|
-| Admin | Admin, Operator, Viewer |
-| Operator | Viewer only |
+Only findings the pull request adds count. The commit it branched off is scanned with the same tools to tell them apart; if that fails, every finding counts. Settings can switch this off.
 
-Each user created by an Operator is automatically linked as their child. That Operator will see only their own Viewers and all Admins in the user list.
+Require the check `virtual_plumber/scan` in your branch protection rules to block merging. Settings can also close pull requests above a chosen severity.
 
-### Password Policy
-- Minimum 12 characters
-- Must contain uppercase, lowercase, digit, and special character
-- Cannot contain username
-- Password history (last 5) enforced on change
-- First login forces password change
-- 5 failed attempts = 15-minute lockout
+### Scheduled scans
 
-## API Endpoints
+The default branch of every repository is scanned every night at 02:00 once GitHub is connected. Change or stop this under **Settings**. This finds vulnerabilities published after the code was written. A run missed while the app was off is made up for at the next start.
 
-### Authentication
-| Endpoint | Method | Description |
-|----------|--------|-------------|
-| `/auth/login` | GET/POST | Login page and processing |
-| `/auth/logout` | GET/POST | Logout |
-| `/auth/change-password` | GET/POST | Change password (forced on first login) |
-| `/auth/status` | GET | Current auth status |
-| `/auth/setup/initial-admin` | POST | Create initial admin (only if no admin exists) |
+## Vulnerabilities
 
-### Dashboard & Scans
-| Endpoint | Method | Description |
-|----------|--------|-------------|
-| `/` | GET | Dashboard |
-| `/api/me` | GET | Current user info |
-| `/api/overview` | GET | Dashboard stats |
-| `/api/history` | GET | Scan history |
-| `/api/history/<scan_id>` | GET | Scan detail |
-| `/api/repos` | GET | List repos |
-| `/api/repos/scan` | POST | Trigger scan on one repo |
-| `/api/repos/scan-all` | POST | Trigger scan on all repos |
-| `/api/settings` | GET/POST | App settings |
+**Vulnerabilities** follows what the scanners find on your branches from scan to scan. Hundreds of findings become a work list: all advisories of a package are one task, "Update lodash to 4.18.0", and so are several reports about one line of code.
 
-### User Management
-| Endpoint | Method | Auth | Description |
-|----------|--------|------|-------------|
-| `/api/users` | GET | Admin/Operator | List users (Operator sees only admins + their viewers) |
-| `/api/users` | POST | Admin/Operator | Create user (Operator can only create Viewer) |
-| `/api/users/<id>` | PUT | Admin/Operator | Update user (Operator can only edit their own viewers) |
-| `/api/users/<id>` | DELETE | Admin/Operator | Delete user (Operator can only delete their own viewers) |
+- Each task has a severity, owner, state and deadline. Deadlines per severity are set under **Settings**.
+- A vulnerability is closed by the next scan that no longer finds it, never by hand. A scanner that failed or was not selected closes nothing. If it returns, it is reopened with its history.
+- Admins can accept a risk with a reason and an end date, at most a year ahead. It then counts as open again.
+- Accepting a risk does not change scan results or pull request checks.
 
-### False Positive Management
-| Endpoint | Method | Auth | Description |
-|----------|--------|------|-------------|
-| `/api/fp/requests` | GET | All | List FP requests (scoped by role) |
-| `/api/fp/requests` | POST | All | Submit FP request |
-| `/api/fp/requests/<id>` | GET | All | FP request detail |
-| `/api/fp/requests/<id>/approve` | POST | Operator/Admin | Approve FP |
-| `/api/fp/requests/<id>/reject` | POST | Operator/Admin | Reject FP |
-| `/api/fp/requests/<id>/revert` | POST | Admin | Revert approved FP to TP |
-| `/api/fp/pending-count` | GET | Operator/Admin | Pending review count (scoped to operator's viewers) |
-| `/api/fp/queue` | GET | Operator/Admin | Review queue (scoped to operator's viewers) |
-| `/api/fp/check/<fingerprint>` | GET | All | Check if fingerprint is suppressed |
-| `/api/fp/batch-check` | POST | All | Batch check fingerprints |
+## Packages (SBOM)
 
-### Activity & Reporting
-| Endpoint | Method | Auth | Description |
-|----------|--------|------|-------------|
-| `/api/activity` | GET | Admin | Activity logs with filters |
-| `/api/activity/users` | GET | Admin | User activity stats |
-| `/api/export-report` | GET | All | Export HTML report |
+**SBOM** lists every third-party package of the latest dependency scan of each branch: versions, licence if stated, direct or indirect, where it is used, what brings it in, and the update that fixes it. Export it as CycloneDX 1.5 or CSV.
 
-### Webhook
-| Endpoint | Method | Description |
-|----------|--------|-------------|
-| `/github/webhook` | POST | GitHub webhook receiver |
+Exact versions come from lock files. The page names files that could not be listed completely, such as a `package.json` without a lock file. Development packages are included and marked.
 
-## Project Structure
+Each scan also looks for imports of every package in the code. Packages without one are marked **No use found** and listed after the others of the same severity. This is a hint, not proof: nothing is hidden or closed because of it. It works for JavaScript, Python, Go and Rust; for Java, Ruby and PHP only a found import is reported.
 
-```
-VIRTUAL_PLUMBER/
-├── run.py                    # Entry point (auto-update on startup)
-├── requirements.txt          # Python dependencies
-├── .env                      # Config (auto-generated from Settings)
-├── setup.sh                  # Automated setup script
-├── AGENTS.md                 # Agent/developer documentation
-├── app/
-│   ├── __init__.py           # App factory, DB init, blueprints
-│   ├── routes.py             # Dashboard + core API endpoints
-│   ├── auth_routes.py        # Login/logout/password management
-│   ├── fp_routes.py          # False positive API endpoints
-│   └── templates/            # HTML templates
-│       ├── dashboard.html
-│       ├── login.html
-│       ├── change_password.html
-│       ├── fp_dashboard.html
-│       ├── scan_detail.html
-│       └── user_activity.html
-├── static/
-│   ├── dashboard.js          # Main frontend logic
-│   ├── fp.js                 # FP management frontend
-│   ├── styles.css
-│   ├── styles-base.css
-│   ├── styles-components.css
-│   └── styles-responsive.css
-├── auth/
-│   ├── __init__.py
-│   ├── decorators.py         # @require_login, @require_admin, @require_role
-│   └── utils.py              # Session management, audit logging
-├── modules/
-│   ├── control_apis.py       # Core scan workflow (clone, scan, merge)
-│   ├── repos.py              # GitHub App JWT auth, repo fetching
-│   ├── history.py            # Scan history data
-│   ├── fp_manager.py         # FP request lifecycle (submit → approve → reject → revert)
-│   ├── pr_scan_handler.py    # PR scan orchestration
-│   ├── github_status.py      # GitHub commit status checks
-│   ├── pr_comment.py         # PR comment posting
-│   ├── settings.py           # Settings management
-│   ├── scan_api.py           # Scan API endpoints
-│   ├── scan_controller.py    # Scan orchestration
-│   └── env_config.py         # Environment configuration
-├── models/
-│   ├── database.py           # User, Session, AuditLog, ScanHistory models
-│   └── false_positive.py     # FalsePositiveRecord model
-├── utils/
-│   ├── crypto_utils.py       # Encryption utilities
-│   └── fingerprint.py        # Finding fingerprint generation
-├── validators/
-│   └── input_validators.py   # Username/password/email validation
-├── logs/
-│   ├── app.log
-│   └── tool-output/{scan_id}/
-│       ├── merged.json
-│       ├── opengrep.json
-│       ├── truffle.json
-│       └── trivy.json
-└── tmp/                      # Cloned repos (auto-cleaned)
-```
+## Try it without GitHub
 
-## Troubleshooting
+On a new installation, **Try it with sample data** fills the dashboard with a pretend company: results of the real scanners for a test project. One click removes it again.
+
+## Compliance evidence
+
+**Compliance** (admins) sorts what the dashboard recorded by the controls of SOC 2 and ISO/IEC 27001:2022 it supports, for any period, and downloads it as a report. It also lists gaps, such as repositories without a scan. It is evidence for an auditor, not a certificate. The checksum of every report is kept in the activity log.
+
+## Private AI (optional)
+
+An AI model on your own computer or network can explain a vulnerability and its fix. Install [Ollama](https://ollama.com), run `ollama pull qwen2.5-coder:7b` and turn it on under **Settings → Private AI**. LM Studio, llama.cpp and vLLM work too. Addresses on the internet are refused, and the code around a found secret is never included.
+
+## Roles
+
+| | Viewer | Operator | Admin |
+|---|:-:|:-:|:-:|
+| See repositories, scans and reports | granted | granted | all |
+| Report false positives, comment | ✓ | ✓ | ✓ |
+| Start scans | | granted | all |
+| Assign vulnerabilities, set in progress | | granted | all |
+| Ask the private AI | ✓ | ✓ | ✓ |
+| Accept risks, set deadlines, compliance reports, sample data | | | ✓ |
+| Review false positives | | own viewers | all |
+| Manage users | | own viewers | all |
+| Delete scans, activity log, settings | | | ✓ |
+
+Choose each user's repositories under **Users**: selected ones, or all including future ones. New users see nothing until you do. Operators can only pass on repositories they can see themselves. Accounts from before this feature keep access to everything, so review them once after upgrading.
+
+A viewer's request goes to the operator who created them, then to an admin. An operator's request goes straight to an admin. An admin's decision applies immediately. Approval covers one finding in one repository.
+
+## Running in production
+
+- The app listens on `127.0.0.1` only. To let colleagues on your network in, turn on **Settings → Office network**. The dashboard is then also at `https://<name or address>:8443`, without a restart. (`LAN_HOST` in `.env` does the same for automatic installations.)
+  - Set `HTTPS_CERT` and `HTTPS_KEY` to use your company's certificate. Otherwise a private authority is created in `.https/`; download its certificate in Settings for the devices that should trust it. Never share the other files in `.https/`.
+  - Open the port in the machine's firewall for your network only. Ports below 1024 need extra rights.
+  - With your own reverse proxy instead, set `TRUSTED_PROXY_COUNT=1` and `ALLOWED_HOSTS`.
+- Scanners run isolated from the app's files with bubblewrap, or with Linux's Landlock where that is not possible. Settings shows which. Still run the app as its own user: it processes untrusted code.
+- `.env` and the database are backed up daily to `backups/`, and the last 14 are kept. Set `BACKUP_DIR` to a folder on another disk. A backup contains the key and the credentials it decrypts: keep it as private as the originals. Scan results are not included. To restore, stop the dashboard and run `venv/bin/python scripts/restore_backup.py <file>`.
+- Run a single instance. The scan queue and login limits live in memory.
+
+See `docs/Virtual-Plumber-Manual.pdf` for the illustrated manual with user stories (built by `docs/manual-source/make.sh`), and `SECURITY.md` for the security design and its limits.
+
+## Development
 
 ```bash
-# Check logs
-tail -f logs/app.log
-
-# Verify tools
-which opengrep trufflehog trivy git
-
-# Quick DB check
-sqlite3 virtual_plumber.db "SELECT * FROM scan_history ORDER BY created_at DESC LIMIT 5;"
-
-# Test scan API
-curl http://localhost:5000/api/history
-curl http://localhost:5000/api/overview
+pip install -r requirements-dev.txt
+pytest
 ```
 
-### Common Issues
-1. **WSL paths** — Always use `get_wsl_path()` for Windows → WSL path conversion
-2. **Token expiration** — GitHub JWT expires after 5 minutes (handled by repos.py)
-3. **RSA key format** — `.env` uses escaped `\n`, restored by env_config.py
-4. **Trivy SBOM only** — Uses `trivy sbom --format cyclonedx`, not vulnerability scans
-5. **Missing tools** — Scan continues but marks tool as `skipped`
-6. **Webhook signature** — Must match between GitHub App settings and dashboard
+The tests use a temporary directory and stand-in scanners, so they need neither GitHub nor the real tools.
