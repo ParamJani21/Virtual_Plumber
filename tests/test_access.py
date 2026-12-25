@@ -12,7 +12,7 @@ ADMIN_ONLY = [
     ('GET', '/api/compliance'), ('GET', '/api/compliance/report'), ('POST', '/api/sample-data'), ('POST', '/api/settings/ai'), ('POST', '/api/settings/exploits'),
     ('GET', '/api/settings/ai/models'),
     ('POST', '/api/settings/deadlines'), ('POST', '/api/settings/network'), ('GET', '/api/settings/network/certificate'),
-    ('GET', '/api/settings'), ('POST', '/api/settings/github'), ('POST', '/api/settings/pr-scan'),
+    ('GET', '/api/settings'), ('POST', '/api/settings/github'), ('POST', '/api/settings/github/app'), ('GET', '/github/app-created'), ('POST', '/api/settings/pr-scan'),
     ('POST', '/api/settings/schedule'), ('POST', '/api/backup'), ('GET', '/api/activity'), ('GET', '/api/activity/users'),
     ('POST', '/api/history/delete'), ('POST', '/api/fp/requests/1/revert'),
 ]

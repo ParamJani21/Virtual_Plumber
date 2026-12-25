@@ -36,9 +36,9 @@ It appears on every page, in exported reports, commit statuses and pull request 
 
 ## Connect GitHub
 
-1. Create a GitHub App with these repository permissions: **Contents** read, **Commit statuses** read and write, **Pull requests** read and write. Turn its webhook off.
-2. Install the App on your repositories.
-3. In the dashboard, open **Settings** and enter the App ID and private key.
+Sign in and select **Connect GitHub**. GitHub asks you twice: to create the App, and to choose its repositories. The key is stored encrypted by itself.
+
+For an organisation, use **Settings → Connect GitHub** and enter its name. To use an App you created yourself, enter its App ID and private key in **Settings**. It needs these repository permissions: **Contents** read, **Commit statuses** read and write, **Pull requests** read and write. No webhook is needed.
 
 ### Nothing is exposed to the internet
 

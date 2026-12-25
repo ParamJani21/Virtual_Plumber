@@ -25,6 +25,7 @@ from modules.control_apis import shutdown  # noqa: E402
 from modules.env_config import env_config  # noqa: E402
 from modules.instance import AlreadyRunning, lock_instance  # noqa: E402
 from modules.scanners import tool_availability  # noqa: E402
+from modules.settings import github_connected  # noqa: E402
 
 REPO_DIR = os.path.dirname(os.path.abspath(__file__))
 UPDATE_URL = 'https://github.com/ParamJani21/Virtual_Plumber.git'
@@ -124,6 +125,9 @@ def main():
             print(f'  Listening on {host}: put an HTTPS reverse proxy in front of it.')
         if os.path.exists(initial_password_path()):
             print(f'\n  First login: user "admin", one-time password in\n  {initial_password_path()}')
+        with app.app_context():
+            if not github_connected():
+                print('\n  Next step: sign in and select "Connect GitHub". It creates the GitHub App for you.')
         missing = [t for t, ready in tool_availability().items() if not ready and t != 'snyk']
         if missing:
             print(f"  Missing scanners: {', '.join(missing)}. Run ./setup.sh to install them.")

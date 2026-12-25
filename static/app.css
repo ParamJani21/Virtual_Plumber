@@ -110,6 +110,7 @@ tbody tr:hover { background: var(--surface-2); }
 .tag-warn { background: var(--warn-soft); color: var(--warn); } .tag-info { background: var(--accent-soft); color: var(--accent); }
 .badge { background: var(--accent); color: var(--accent-ink); border-radius: 9px; padding: 0 7px; font-size: 12px; font-weight: 600; }
 .notice { padding: 11px 14px; border-radius: 8px; background: var(--warn-soft); color: var(--warn); overflow-wrap: anywhere; }
+.notice-ok { background: var(--ok-soft); color: var(--ok); }
 .notice-bad { background: var(--danger-soft); color: var(--danger); }
 
 /* Charts */

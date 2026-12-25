@@ -56,6 +56,7 @@ API calls need a session cookie and, for changes, the `X-CSRF-Token` header (see
 │   ├── backup.py, instance.py  # Backups, one process per data directory
 │   ├── https.py                # HTTPS for the local network (Caddy)
 │   ├── access.py               # Which repositories a user may see
+│   ├── github_setup.py         # Creates the GitHub App with one click
 │   ├── pr_watcher.py           # Finds pull requests by asking GitHub (outgoing only)
 │   ├── control_apis.py         # Scan queue and workflow
 │   ├── scanners.py             # Checkout and scanner execution (untrusted input!)
@@ -146,7 +147,7 @@ Accepted false positives do not count. One comment per pull request is updated. 
 
 ## GitHub App Authentication
 
-Credentials are entered in Settings and stored encrypted, or read from `.env` (`GITHUB_APP_ID`, `GITHUB_PRIVATE_KEY`). `repos.get_repo_token()` returns the token of the installation that covers a repository.
+`github_setup.py` creates the App with GitHub's manifest flow: the browser takes the permissions to GitHub and returns to `/github/app-created` with a code that is exchanged once for the key. `state` ties it to the admin's session, and a connected App is never replaced this way. Credentials can also be entered in Settings. They are stored encrypted, or read from `.env` (`GITHUB_APP_ID`, `GITHUB_PRIVATE_KEY`). `repos.get_repo_token()` returns the token of the installation that covers a repository.
 
 Permissions: contents read, commit statuses write, pull requests write.
 
@@ -229,7 +230,7 @@ See `.env.example`. `COMPANY_NAME` sets the branding.
 | `/api/sample-data`, `/api/settings/ai`, `/api/settings/exploits` | POST | Admin |
 | `/api/activity`, `/api/activity/users` | GET | Admin |
 | `/api/backup` | POST | Admin |
-| `/api/settings`, `/github`, `/pr-scan`, `/schedule`, `/deadlines`, `/network` | GET, POST | Admin |
+| `/api/settings`, `/github`, `/github/app`, `/pr-scan`, `/schedule`, `/deadlines`, `/network` | GET, POST | Admin |
 | `/github/webhook` | POST | HMAC signature, optional |
 
 ---
